@@ -48,6 +48,23 @@ TRUE`/`parse_error` explaining why, `include` defaulted to `FALSE`. Fill in
 its `batch`/`column`/`polarity`/`sample_name`/etc. by hand and flip `include`
 back to `TRUE` once it's ready.
 
+`sample_label` (used as `feature_table.csv`'s column names — see below) is
+always batch-qualified (e.g. `B9W21-sQC03`), so the same QC name repeating
+once per batch — the normal case in a multi-batch study — never collides.
+Two plates in the same batch sharing a name get the plate inserted too
+(`B9W21-Plate1-sQC01`/`B9W21-Plate2-sQC01`); anything that still collides
+falls back to `injection_order`, then an absolute `make.unique()` backstop
+— uniqueness is guaranteed, not just expected.
+`validate_sample_sheet()` (run automatically by `check_qc_quality.R`/
+`run_peak_picking.R`) errors immediately if any `sample_label` still
+collides within a column/polarity group, rather than letting it silently
+corrupt that group's feature table hours later.
+If you have a `sample_sheet.xlsx` generated before this fix, run
+`Rscript scripts/fix_sample_labels.R /data` to recompute just its
+`sample_label` column in place — every other column (including manual
+review edits) is left untouched, and it doesn't invalidate any cached
+peak-picking/alignment work.
+
 **2. Check QC quality**
 ```
 docker run --rm -v /path/to/data:/data xcms-pipeline Rscript scripts/check_qc_quality.R /data

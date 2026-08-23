@@ -17,19 +17,46 @@ backup_file <- function(path) {
   invisible(backup_path)
 }
 
-#' Disambiguate sample names repeated within a batch (e.g. two "sQC01"
-#' injections not recorded with a plate in the filename).
-#' - Infers a synthetic plate from acquisition order: 1st occurrence ->
-#'   "Plate1-sQC01", 2nd -> "Plate2-sQC01", etc. Uses the real `plate`
-#'   instead if already parsed. Unique names are left as-is.
-#' - A heuristic, not ground truth -- kept in a separate `sample_label`
-#'   column (not overwriting `sample_name`/`plate`) so a wrong guess is easy
-#'   to spot and fix during review.
+#' Build a globally-unique, human-readable `sample_label` for every row --
+#' this is the identifier used downstream as `feature_table.csv`'s column
+#' names (see `build_feature_table()`), so it must never collide across
+#' the WHOLE sheet, not just within one batch: the same sample_type/
+#' sample_name repeating once per batch (e.g. one "sQC03" in every batch)
+#' is the NORMAL case for a multi-batch study, not an edge case -- an
+#' unqualified label would silently collide across every batch that has
+#' one, corrupting the feature table's column headers (two physically
+#' different injections sharing one ambiguous or, after a CSV round-trip's
+#' auto-renaming, untraceable column name).
+#'
+#' Layered, in increasing order of how unusual the input has to be to
+#' reach that layer -- each layer is a fallback for the previous one
+#' failing to guarantee uniqueness, not an alternative to it:
+#' 1. `batch-sample_name` (e.g. "B9W21-sQC03") -- covers the normal case.
+#' 2. Within a batch, if `sample_name` still repeats (e.g. two physical
+#'    plates both injecting "sQC01" in the same batch), insert the plate --
+#'    real plate token if parsed, else a synthetic "Plate1"/"Plate2"/...
+#'    assigned by chronological injection_order (matches the reference
+#'    pipeline's own convention for this exact case).
+#' 3. Any label STILL duplicated after (1)+(2) -- e.g. the same real plate
+#'    value recorded for two rows in one batch, so (2) doesn't actually
+#'    separate them -- gets that row's `injection_order` appended. Only
+#'    ever invoked to break a tie within a single already-batch-qualified
+#'    label, so it only needs to be unique WITHIN that batch, not globally.
+#' 4. Absolute backstop: `make.unique()` over the whole vector. Only fires
+#'    if (1)-(3) still left a collision (e.g. duplicate injection_order
+#'    too) -- guarantees mathematical uniqueness regardless of how
+#'    malformed the input metadata turns out to be, rather than trusting
+#'    the hierarchy above to always be sufficient on its own.
+#'
+#' A heuristic in the sense that a wrong/synthetic plate guess is possible
+#' (kept in a separate `sample_label` column, not overwriting `sample_name`/
+#' `plate`, so it's easy to spot and fix during review) -- but the
+#' uniqueness of the result itself is guaranteed, not just likely.
 #'
 #' @param parsed Data frame as returned by `scan_mzml_files()`.
 #' @return The same data frame with a new `sample_label` column.
 disambiguate_sample_names <- function(parsed) {
-  parsed$sample_label <- parsed$sample_name
+  label <- paste0(parsed$batch, "-", parsed$sample_name)
 
   for (idx in split(seq_len(nrow(parsed)), parsed$batch)) {
     batch_names <- parsed$sample_name[idx]
@@ -42,11 +69,23 @@ disambiguate_sample_names <- function(parsed) {
       for (i in seq_along(name_idx)) {
         row_i <- name_idx[i]
         plate_label <- if (!is.na(parsed$plate[row_i])) parsed$plate[row_i] else paste0("Plate", i)
-        parsed$sample_label[row_i] <- paste0(plate_label, "-", parsed$sample_name[row_i])
+        label[row_i] <- paste0(parsed$batch[row_i], "-", plate_label, "-", parsed$sample_name[row_i])
       }
     }
   }
 
+  # Layer 3 -- injection_order is a true rank with no ties WITHIN a batch,
+  # so appending it always breaks a same-batch collision that (1)+(2)
+  # didn't (e.g. an identical real plate value recorded on both rows).
+  still_dup <- duplicated(label) | duplicated(label, fromLast = TRUE)
+  label[still_dup] <- paste0(label[still_dup], "-run", parsed$injection_order[still_dup])
+
+  # Layer 4 -- absolute backstop, not expected to ever actually fire given
+  # (1)-(3), but cheap insurance against metadata malformed enough to slip
+  # past all three (e.g. duplicate injection_order too).
+  label <- make.unique(label, sep = "-dup")
+
+  parsed$sample_label <- label
   parsed
 }
 
@@ -159,6 +198,34 @@ validate_sample_sheet <- function(sheet) {
       paste(missing_files, collapse = "\n  "),
       call. = FALSE
     )
+  }
+
+  # sample_label becomes feature_table.csv's column names (see
+  # build_feature_table()) -- a collision here doesn't error loudly, it
+  # silently produces ambiguous/duplicate column headers that a later CSV
+  # re-read auto-renames (".1", ".2", ...), permanently losing which file
+  # a column actually came from. disambiguate_sample_names() guarantees
+  # uniqueness for a sheet it generated, but this also has to catch a
+  # hand-edited or hand-made sheet where that guarantee doesn't hold --
+  # checked per column/polarity group (what actually becomes one feature
+  # table) among only the rows that will actually be processed
+  # (get_included()), so an excluded/needs_review row never trips this.
+  included <- get_included(sheet)
+  if (any(included)) {
+    group_key <- paste(sheet$column[included], sheet$polarity[included], sheet$sample_label[included], sep = "|||")
+    dup <- duplicated(group_key) | duplicated(group_key, fromLast = TRUE)
+    if (any(dup)) {
+      dup_rows <- which(included)[dup]
+      stop(
+        "Sample sheet has duplicate sample_label within the same column/polarity group ",
+        "(would collide as feature_table.csv column names):\n  ",
+        paste(sprintf(
+          "%s (column=%s, polarity=%s): %s",
+          sheet$sample_label[dup_rows], sheet$column[dup_rows], sheet$polarity[dup_rows], sheet$filepath[dup_rows]
+        ), collapse = "\n  "),
+        call. = FALSE
+      )
+    }
   }
 
   invisible(TRUE)

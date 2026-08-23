@@ -8,7 +8,7 @@ test_that("get_included treats NA as TRUE (opt-out, not opt-in)", {
   expect_equal(get_included(sheet), c(TRUE, FALSE, TRUE))
 })
 
-test_that("disambiguate_sample_names leaves unique names alone", {
+test_that("disambiguate_sample_names leaves unique names alone, always batch-qualified", {
   parsed <- data.frame(
     batch = c("B1", "B1"),
     sample_name = c("Sample1", "Sample2"),
@@ -17,7 +17,23 @@ test_that("disambiguate_sample_names leaves unique names alone", {
     stringsAsFactors = FALSE
   )
   result <- disambiguate_sample_names(parsed)
-  expect_equal(result$sample_label, c("Sample1", "Sample2"))
+  expect_equal(result$sample_label, c("B1-Sample1", "B1-Sample2"))
+})
+
+test_that("disambiguate_sample_names batch-qualifies the SAME sample_name repeated across batches", {
+  # The normal multi-batch case: one "sQC03" per batch, every batch --
+  # must never collide, since sample_label becomes feature_table.csv's
+  # column names.
+  parsed <- data.frame(
+    batch = c("B1", "B2", "B3"),
+    sample_name = c("sQC03", "sQC03", "sQC03"),
+    plate = NA_character_,
+    injection_order = c(1, 50, 99),
+    stringsAsFactors = FALSE
+  )
+  result <- disambiguate_sample_names(parsed)
+  expect_equal(result$sample_label, c("B1-sQC03", "B2-sQC03", "B3-sQC03"))
+  expect_equal(length(unique(result$sample_label)), 3)
 })
 
 test_that("disambiguate_sample_names labels duplicates by chronological plate order", {
@@ -31,9 +47,9 @@ test_that("disambiguate_sample_names labels duplicates by chronological plate or
   result <- disambiguate_sample_names(parsed)
   # Row 2 (injection_order 10) is chronologically first -> Plate1, row 3
   # (order 20) second -> Plate2, row 1 (order 30) third -> Plate3.
-  expect_equal(result$sample_label[2], "Plate1-sQC01")
-  expect_equal(result$sample_label[3], "Plate2-sQC01")
-  expect_equal(result$sample_label[1], "Plate3-sQC01")
+  expect_equal(result$sample_label[2], "B1-Plate1-sQC01")
+  expect_equal(result$sample_label[3], "B1-Plate2-sQC01")
+  expect_equal(result$sample_label[1], "B1-Plate3-sQC01")
 })
 
 test_that("disambiguate_sample_names uses a real plate over a synthetic one", {
@@ -45,7 +61,41 @@ test_that("disambiguate_sample_names uses a real plate over a synthetic one", {
     stringsAsFactors = FALSE
   )
   result <- disambiguate_sample_names(parsed)
-  expect_equal(result$sample_label[1], "Plate9-sQC01")
+  expect_equal(result$sample_label[1], "B1-Plate9-sQC01")
+})
+
+test_that("disambiguate_sample_names falls back to injection_order when a real plate value repeats", {
+  # Both rows record the SAME real plate for the same batch/sample_name --
+  # (2)'s plate-insertion doesn't separate them (it trusts a real plate
+  # value as-is), so (3) must break the tie via injection_order instead.
+  parsed <- data.frame(
+    batch = c("B1", "B1"),
+    sample_name = c("sQC01", "sQC01"),
+    plate = c("P1", "P1"),
+    injection_order = c(5, 7),
+    stringsAsFactors = FALSE
+  )
+  result <- disambiguate_sample_names(parsed)
+  expect_equal(result$sample_label, c("B1-P1-sQC01-run5", "B1-P1-sQC01-run7"))
+  expect_equal(length(unique(result$sample_label)), 2)
+})
+
+test_that("disambiguate_sample_names guarantees uniqueness even with fully identical metadata", {
+  # Pathological case: same batch, same real plate, same sample_name, AND
+  # the same injection_order -- (1)-(3) all collapse to the same string,
+  # so (4)'s make.unique() backstop is the only thing left to guarantee
+  # uniqueness.
+  parsed <- data.frame(
+    batch = c("B1", "B1"),
+    sample_name = c("sQC01", "sQC01"),
+    plate = c("P1", "P1"),
+    injection_order = c(5, 5),
+    stringsAsFactors = FALSE
+  )
+  result <- disambiguate_sample_names(parsed)
+  expect_equal(length(unique(result$sample_label)), 2)
+  expect_equal(result$sample_label[1], "B1-P1-sQC01-run5")
+  expect_true(grepl("^B1-P1-sQC01-run5-dup", result$sample_label[2]))
 })
 
 test_that("build_sample_sheet defaults include to FALSE for needs_review rows, TRUE otherwise", {
@@ -108,6 +158,45 @@ test_that("validate_sample_sheet passes for a well-formed sheet", {
     filepath = f, column = "RP", polarity = "POS", sample_name = "s1",
     sample_label = "s1", sample_type = "Sample", is_qc = FALSE,
     injection_order = 1, stringsAsFactors = FALSE
+  )
+  expect_true(validate_sample_sheet(sheet))
+})
+
+test_that("validate_sample_sheet errors on a duplicate sample_label within one column/polarity group", {
+  fs <- replicate(2, tempfile(fileext = ".mzML"))
+  file.create(fs)
+  on.exit(unlink(fs))
+
+  sheet <- data.frame(
+    filepath = fs, column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
+    sample_label = c("dup", "dup"), sample_type = "Sample", is_qc = FALSE,
+    injection_order = c(1, 2), stringsAsFactors = FALSE
+  )
+  expect_error(validate_sample_sheet(sheet), "duplicate sample_label")
+})
+
+test_that("validate_sample_sheet allows the same sample_label in different column/polarity groups", {
+  fs <- replicate(2, tempfile(fileext = ".mzML"))
+  file.create(fs)
+  on.exit(unlink(fs))
+
+  sheet <- data.frame(
+    filepath = fs, column = "RP", polarity = c("POS", "NEG"), sample_name = c("s1", "s1"),
+    sample_label = c("same", "same"), sample_type = "Sample", is_qc = FALSE,
+    injection_order = c(1, 2), stringsAsFactors = FALSE
+  )
+  expect_true(validate_sample_sheet(sheet))
+})
+
+test_that("validate_sample_sheet ignores duplicate sample_label among excluded rows", {
+  fs <- replicate(2, tempfile(fileext = ".mzML"))
+  file.create(fs)
+  on.exit(unlink(fs))
+
+  sheet <- data.frame(
+    filepath = fs, column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
+    sample_label = c("dup", "dup"), sample_type = "Sample", is_qc = FALSE,
+    injection_order = c(1, 2), include = c(TRUE, FALSE), stringsAsFactors = FALSE
   )
   expect_true(validate_sample_sheet(sheet))
 })
