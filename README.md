@@ -29,7 +29,8 @@ Run each step from the repo folder with `./run.sh <data-folder> <script>`.
 The data folder holds one study's `.mzML` files (subfolders, e.g. per
 batch, are fine); `metadata/` and `output/` are created inside it. Column,
 polarity and batch come from the filenames, not the folders. `run.sh` uses
-`sudo docker` when needed and writes files as you, not root.
+`sudo docker` when needed, and `metadata/` and `output/` end up owned by
+you, not root.
 
 ### 1. Generate the sample sheet
 

@@ -6,7 +6,7 @@
 #   ./run.sh /path/to/RP_POS run_peak_picking.R batch 8
 #
 # The folder is mounted as /data and passed as the script's first argument.
-# Files are written as you, not root. Uses `sudo docker` if you're not
+# metadata/ and output/ end up owned by you, not root. Uses `sudo docker` if you're not
 # allowed to use docker directly. XCMS_PIPELINE_CORES is passed through:
 #   XCMS_PIPELINE_CORES=16 ./run.sh ...
 set -e
@@ -27,5 +27,12 @@ if [ -n "$XCMS_PIPELINE_CORES" ]; then
   cores=(-e "XCMS_PIPELINE_CORES=$XCMS_PIPELINE_CORES") # set here: sudo drops the environment
 fi
 
-exec "${docker[@]}" run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp ${cores[@]+"${cores[@]}"} \
-  -v "$data:/data" xcms-pipeline Rscript "scripts/$script" /data "$@"
+# Runs as root: the image's R packages are links into root's renv cache,
+# which other users can't read. Afterwards the files it wrote are handed back
+# to you. --init so Ctrl-C still stops the run.
+exec "${docker[@]}" run --rm --init ${cores[@]+"${cores[@]}"} -e "OWNER=$(id -u):$(id -g)" \
+  -v "$data:/data" xcms-pipeline sh -c '
+    Rscript "$@"
+    status=$?
+    for d in /data/metadata /data/output; do [ -d "$d" ] && chown -R "$OWNER" "$d"; done
+    exit $status' sh "scripts/$script" /data "$@"
