@@ -36,13 +36,14 @@ flag_low_feature_counts <- function(counts, sample_types, batches, fraction = 0.
 #'
 #' @param qc_sheet Sample sheet rows for the QCs to check.
 #' @param reference_sheet Study samples used only as reference; NULL = none.
-#' @param threshold Failed-injection threshold (fraction of batch reference).
+#' @param thresholds Failed-injection thresholds per sample type (fraction of
+#'   batch reference).
 #' @param aligned_min_fraction_of_median Threshold for the feature-count check.
 #' @param min_batch_qc Minimum QCs of a type for a per-batch feature threshold.
 #' @return data.frame, one row per QC, with peak_ratio, aligned_feature_count,
-#'   peak_flagged, feature_flagged, flagged, reason. Attributes `threshold`,
+#'   peak_flagged, feature_flagged, flagged, reason. Attributes `thresholds`,
 #'   `feature_threshold`, `injection_check` (full result incl. reference rows).
-check_qc_quality <- function(qc_sheet, reference_sheet = NULL, threshold = INJECTION_THRESHOLD,
+check_qc_quality <- function(qc_sheet, reference_sheet = NULL, thresholds = INJECTION_THRESHOLDS,
                               aligned_min_fraction_of_median = 0.3, min_batch_qc = 2) {
   n_qc <- nrow(qc_sheet)
   check_sheet <- if (is.null(reference_sheet)) qc_sheet else rbind(qc_sheet, reference_sheet)
@@ -66,7 +67,7 @@ check_qc_quality <- function(qc_sheet, reference_sheet = NULL, threshold = INJEC
   xdata <- xcms::findChromPeaks(raw_data, param = centwave_param, BPPARAM = bp_workers())
 
   peak_count <- tabulate(xcms::chromPeaks(xdata)[, "sample"], nbins = nrow(check_sheet))
-  injection <- check_injections(check_sheet, peak_count, threshold = threshold)
+  injection <- check_injections(check_sheet, peak_count, thresholds = thresholds)
   qc_rows <- seq_len(n_qc)
   raw_peak_count <- peak_count[qc_rows]
   # Zero peaks always fails (and would crash obiwarp), even without a reference.
@@ -145,7 +146,7 @@ check_qc_quality <- function(qc_sheet, reference_sheet = NULL, threshold = INJEC
     reason = reason,
     stringsAsFactors = FALSE
   )
-  attr(result, "threshold") <- threshold
+  attr(result, "thresholds") <- thresholds
   attr(result, "feature_threshold") <- feature_check$thresholds
   attr(result, "injection_check") <- injection
   result
@@ -229,6 +230,16 @@ plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thre
   )
 }
 
+#' The failed-injection thresholds of the QC types present, one line per
+#' distinct value: c("sQC/ltQC failed-injection" = 0.5).
+peak_ratio_thresholds <- function(thresholds, sample_types) {
+  thresholds <- thresholds[intersect(names(thresholds), sample_types)]
+  values <- unique(thresholds)
+  stats::setNames(values, vapply(values, function(v) {
+    paste(paste(names(thresholds)[thresholds == v], collapse = "/"), "failed-injection")
+  }, character(1)))
+}
+
 #' Write the QC report: per group, a peak-count-ratio chart and an
 #' aligned-feature-count chart.
 #'
@@ -243,7 +254,7 @@ generate_qc_report <- function(results_by_group, out_path) {
 
     plots[[length(plots) + 1]] <- plot_qc_metric(
       result$peak_ratio, result$flagged, result$batch, result$reason, result$sample_type,
-      c("Failed-injection" = attr(result, "threshold")),
+      peak_ratio_thresholds(attr(result, "thresholds"), result$sample_type),
       result$sample_label, result$injection_order,
       sprintf("%s — Peak count relative to batch reference (75th pct of samples + sQC)", group_name),
       "Peak count / batch reference"

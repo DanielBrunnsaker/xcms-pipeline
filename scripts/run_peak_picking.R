@@ -119,10 +119,11 @@ write_run_info(run_info_path, args, list(
   center_sample = center_sample_mode,
   injection_check = injection_check_mode,
   injection_check_rule = sprintf(
-    "fail if peak count < %g x batch %g quantile of Sample + sQC (min %d reference files)",
-    INJECTION_THRESHOLD, INJECTION_REFERENCE_QUANTILE, INJECTION_MIN_REFERENCE
+    "fail if peak count < threshold x batch %g quantile of Sample + sQC (min %d reference files); thresholds: %s",
+    INJECTION_REFERENCE_QUANTILE, INJECTION_MIN_REFERENCE, format_thresholds(INJECTION_THRESHOLDS)
   ),
   alignment_shift_flag = sprintf("max shift > %g x batch 75th percentile (flag only)", ALIGNMENT_SHIFT_FACTOR),
+  obiwarp_rtimeDifferenceThreshold = OBIWARP_GAP_THRESHOLD,
   correspondence_minFraction = CORRESPONDENCE_MIN_FRACTION,
   blanks_in_correspondence = "NA group: cannot make a feature qualify, still gap-filled",
   workers_default = default_worker_count(),

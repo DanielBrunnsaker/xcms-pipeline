@@ -64,15 +64,31 @@ test_that("a batch with too few Sample/sQC files is not evaluated", {
   expect_true(all(result$status[4:6] == "passed"))
 })
 
-test_that("injection_sensitivity counts failures per threshold, also on a subset", {
-  sheet <- make_sheet(rep("Sample", 8), "B1")
-  # Ratios 0.1 and 0.28: the second fails at 30%/35% but not at 25%.
-  counts <- c(rep(1000, 6), 100, 280)
+test_that("QCs are held to a stricter threshold than study samples", {
+  sheet <- make_sheet(c(rep("Sample", 6), "Sample", "sQC", "sQC", "ltQC", "Blank"), "B1")
+  # Reference 1000. At 30%, a study sample passes but an sQC fails.
+  counts <- c(rep(1000, 6), 300, 1000, 300, 600, 1)
+  result <- check_injections(sheet, counts)
+  expect_equal(result$status, c(rep("passed", 8), "failed", "passed", "not checked"))
+  expect_equal(result$threshold, c(rep(0.25, 7), 0.5, 0.5, 0.5, NA))
+  expect_match(result$reason[9], "below 50%")
+  expect_equal(format_thresholds(INJECTION_THRESHOLDS), "Sample 25%, sQC 50%, ltQC 50%")
+})
+
+test_that("injection_sensitivity counts failures per type, around its own threshold", {
+  sheet <- make_sheet(c(rep("Sample", 8), "sQC", "sQC"), "B1")
+  # Sample ratios 0.1 and 0.28: the second fails at 30%/35% but not at 25%.
+  # sQC ratio 0.45: fails from 50% up.
+  counts <- c(rep(1000, 6), 100, 280, 1000, 450)
   result <- check_injections(sheet, counts)
   sens <- injection_sensitivity(result)
-  expect_equal(sens$n_failed[sens$threshold == 0.25], 1)
-  expect_equal(sens$n_failed[sens$threshold == 0.30], 2)
-  expect_equal(injection_sensitivity(result[7, ])$n_failed[sens$threshold == 0.25], 1)
+  expect_equal(sens$threshold[sens$sample_type == "Sample"], c(0.15, 0.20, 0.25, 0.30, 0.35))
+  expect_equal(sens$n_failed[sens$sample_type == "Sample"], c(1, 1, 1, 2, 2))
+  expect_equal(sens$threshold[sens$sample_type == "sQC"], c(0.3, 0.4, 0.5, 0.6, 0.7))
+  expect_equal(sens$n_failed[sens$sample_type == "sQC"], c(0, 0, 1, 1, 1))
+  subset_sens <- injection_sensitivity(result[7, ])
+  expect_equal(unique(subset_sens$sample_type), "Sample")
+  expect_equal(subset_sens$n_failed[3], 1)
 })
 
 test_that("report_injection_check warns when the count depends on the threshold", {

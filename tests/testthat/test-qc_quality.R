@@ -38,3 +38,13 @@ test_that("flag_low_feature_counts handles no counted files", {
   expect_equal(result$flagged, c(FALSE, FALSE))
   expect_length(result$thresholds, 0)
 })
+
+test_that("peak_ratio_thresholds draws one line per distinct QC threshold", {
+  thresholds <- c(Sample = 0.25, sQC = 0.5, ltQC = 0.5)
+  expect_equal(peak_ratio_thresholds(thresholds, c("sQC", "ltQC", "sQC")), c("sQC/ltQC failed-injection" = 0.5))
+  expect_equal(peak_ratio_thresholds(thresholds, "sQC"), c("sQC failed-injection" = 0.5))
+  expect_equal(
+    peak_ratio_thresholds(c(Sample = 0.25, sQC = 0.5, ltQC = 0.4), c("sQC", "ltQC")),
+    c("sQC failed-injection" = 0.5, "ltQC failed-injection" = 0.4)
+  )
+})

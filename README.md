@@ -131,8 +131,9 @@ for every flagged QC.
 
 1. **`output/<group>/sample_qc.csv`**: one row per file, combining every
    check. Sort by `notes`; every row with a note needs a look.
-   - `injection_status = failed`: the file had under 25% of its batch's
-     typical peak count. `injection_ratio` gives the exact fraction.
+   - `injection_status = failed`: the file had under 25% (study sample) or
+     50% (sQC/ltQC) of its batch's typical peak count. `injection_ratio`
+     gives the exact fraction.
    - `alignment_status = excluded`: obiwarp couldn't align the file (reason
      in `notes`).
    - `shift_flagged = TRUE`: the alignment needed a retention-time shift more
@@ -161,7 +162,7 @@ for every flagged QC.
 | Which files are used, their type, their instrument | The sample sheet (`include`, `sample_type`, `instrument`). No code changes needed. |
 | centWave starting values and IPO2 search bounds per instrument/column/polarity | `R/instrument_params.R` |
 | Fixed alignment values for a group without enough QCs to tune them | `alignment` in `R/instrument_params.R` (see below) |
-| Failed-injection rule (25%, 75th percentile, minimum 3 reference files) | Constants at the top of `R/injection_check.R` |
+| Failed-injection rule (25% for study samples, 50% for QCs, 75th percentile, minimum 3 reference files) | Constants at the top of `R/injection_check.R` |
 | Alignment shift flag (4×), correspondence `minFraction` (0.2) | Constants at the top of `R/peak_picking.R` |
 | Core count | The `XCMS_PIPELINE_CORES` environment variable (caps every step) |
 
@@ -196,7 +197,7 @@ output/
     feature_table.csv               features × samples (+ n_detected, n_filled)
     feature_table_detected.csv      same layout: TRUE = detected, FALSE = gap-filled
     injection_check.csv             per-file peak count, batch reference, ratio, status
-    injection_check_sensitivity.csv number of failed files at thresholds of 15-35%
+    injection_check_sensitivity.csv per sample type, failed files at 0.6-1.4x its threshold
     alignment_log.csv               per-file alignment status, median/max shift, shift flag
     peaks/peak_table.csv            every peak, including gap-filled ones
     peaks/xdata.rds                 the final XCMSnExp object
@@ -211,14 +212,18 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 ## Methods notes
 
 - **Failed injections**, per batch: the reference is the 75th percentile of
-  peak count over study samples and sQCs. A study sample, sQC or ltQC fails
-  if it has fewer than 25% of that. ltQC is checked but doesn't set the
-  reference (it's a different plasma). Blanks aren't checked. Because study
-  samples set the reference, a batch where every QC failed is still caught,
-  and if every file is healthy, nothing is removed. Suggested paper wording:
-  *"Within each analytical batch, injections (study samples, sQC and ltQC)
-  with fewer than 25% of the 75th-percentile peak count of the batch's study
-  samples and sQCs were considered failed injections and excluded prior to
+  peak count over study samples and sQCs. A study sample fails if it has
+  fewer than 25% of that, an sQC or ltQC if it has fewer than 50%. QCs are
+  the same material in every injection, so a healthy one sits near the
+  reference; study samples vary for real, so only outright failures are
+  removed. ltQC is checked but doesn't set the reference (it's a different
+  plasma). Blanks aren't checked. Because study samples set the reference, a
+  batch where every QC failed is still caught, and if every file is healthy,
+  nothing is removed. Suggested paper wording: *"Within each analytical
+  batch, a reference peak count was defined as the 75th percentile of the
+  peak counts of the study samples and sQCs. Study samples with fewer than
+  25%, and QC injections (sQC and ltQC) with fewer than 50%, of this
+  reference were considered failed injections and excluded prior to
   alignment."*
 - **Alignment**: obiwarp and peak-density parameters are tuned with IPO on
   up to 5 QCs of one type per batch. IPO's score assumes every file is the
@@ -226,7 +231,10 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
   used. A group with too few usable QCs gets fixed values previously tuned
   for the same method. Each file is then obiwarp-aligned to one reference
   QC separately. A file that triggers a known xcms obiwarp bug (#366, #242) is
-  excluded instead of failing the whole group.
+  excluded instead of failing the whole group. obiwarp's cut at scan-time
+  gaps is switched off: MRT files have a short lockmass gap every 30 s, the
+  first right after scan 1, so with xcms's default only each file's first
+  0.1 s was aligned.
 - **Blanks** go through alignment and gap filling but can't make a feature
   on their own: a feature must be present in ≥ 20% of the files of some
   non-blank sample type. Every feature still gets blank values for blank
@@ -237,6 +245,8 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 
 One-off diagnostics and migrations for output from older pipeline versions:
 `fix_sample_labels.R`, `relabel_feature_table.R`, `check_empty_spectra.R`,
-`check_file_health.R`. Usage is in each file's header.
+`check_file_health.R`, `check_scan_gaps.R` (scan-time gaps in the QCs that
+failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`). Usage is in
+each file's header.
 
 See `DEVELOPMENT.md` for running the tests.

@@ -37,6 +37,13 @@ COPY R/ ./R/
 COPY scripts/ ./scripts/
 COPY tests/ ./tests/
 
+# Every R process (including each parallel worker) would otherwise print
+# renv's "project is out-of-sync" notice: the lockfile snapshot above is
+# taken before R/ and scripts/ are copied in, so it doesn't list their
+# packages. Harmless; actual versions are recorded in each run's run_info.
+# Set after the package layers, so changing it doesn't reinstall anything.
+ENV RENV_CONFIG_SYNCHRONIZED_CHECK=FALSE
+
 # Commit recorded in each run's run_info file (.git isn't copied into the
 # image). Last, so changing it doesn't invalidate the package layers.
 ARG GIT_COMMIT=unknown

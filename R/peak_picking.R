@@ -8,6 +8,10 @@
 # Tunable settings, recorded in each run's run_info file.
 CORRESPONDENCE_MIN_FRACTION <- 0.2 # a feature needs peaks in this share of some sample type
 ALIGNMENT_SHIFT_FACTOR <- 4 # flag max RT shift above this multiple of the batch's 75th percentile
+# obiwarp's rtimeDifferenceThreshold: scan-time gaps above this multiple of
+# the median scan interval cut the file. Effectively never (see
+# robust_adjust_rtime()); xcms's default is 5.
+OBIWARP_GAP_THRESHOLD <- 1e6
 
 #' Read a cached result only if it was computed from the same inputs.
 #'
@@ -429,6 +433,14 @@ center_sample_index <- function(sample_types, injection_order = NULL, qc_flagged
 #' ever aligned against the reference's profile. The cost is rebuilding the
 #' reference profile once per file.
 #'
+#' obiwarp normally keeps only the part of a file before its first scan-time
+#' gap (> 5x the median scan interval). Waters MRT files have a short gap
+#' every 30 s, the first after scan 1 (lockmass), so every file was cut to
+#' its first 0.1 s: files weren't aligned, and a file whose first scans were
+#' timed differently from the reference's failed ("start_idx:end_idx:
+#' argument of length 0"). Gaps are therefore never cut here; obiwarp's
+#' alignment bridges them.
+#'
 #' @param xdata XCMSnExp with peaks picked, not yet adjusted.
 #' @param obiwarp_param xcms::ObiwarpParam with `centerSample` set.
 #' @param n_workers Parallel workers (each holds a copy of `xdata`).
@@ -441,6 +453,7 @@ robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker
   n_files <- length(filepaths)
   # Slot access: xcms doesn't export centerSample().
   center_idx <- obiwarp_param@centerSample
+  obiwarp_param@rtimeDifferenceThreshold <- OBIWARP_GAP_THRESHOLD
   candidate_idx <- setdiff(seq_len(n_files), center_idx)
   # Used to catch results that don't error but have the wrong length.
   spectra_per_file <- tabulate(xcms::fromFile(xdata), nbins = n_files)
