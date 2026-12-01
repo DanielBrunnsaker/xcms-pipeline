@@ -8,6 +8,9 @@
 # Tunable settings, recorded in each run's run_info file.
 CORRESPONDENCE_MIN_FRACTION <- 0.2 # a feature needs peaks in this share of some sample type
 ALIGNMENT_SHIFT_FACTOR <- 4 # flag max RT shift above this multiple of the batch's 75th percentile
+# Stop if obiwarp fails for more than this share of a group's files (and more
+# than one): that many points to a systematic problem, not bad files.
+ALIGNMENT_MAX_FAILED_FRACTION <- 0.05
 # obiwarp's rtimeDifferenceThreshold: scan-time gaps above this multiple of
 # the median scan interval cut the file. Effectively never (see
 # robust_adjust_rtime()); xcms's default is 5.
@@ -424,6 +427,29 @@ center_sample_index <- function(sample_types, injection_order = NULL, qc_flagged
   center$idx
 }
 
+#' Stop when obiwarp failed for more than `max_fraction` of the files (and
+#' more than one). Excluding a few bad files is fine, but that many points
+#' to a systematic problem: a scan-time gap setting once made 80 QCs fail,
+#' and excluding them hid it.
+#'
+#' @param failed Logical per aligned (non-reference) file.
+#' @param reasons,files Failure reason and file name per file.
+#' @param max_fraction Allowed share of failed files.
+check_alignment_failures <- function(failed, reasons, files, max_fraction = ALIGNMENT_MAX_FAILED_FRACTION) {
+  n_failed <- sum(failed)
+  if (n_failed > 1 && n_failed > max_fraction * length(failed)) {
+    stop(sprintf(
+      paste0(
+        "obiwarp failed for %d of %d files (more than %g%%) -- too many to be bad files, so ",
+        "probably a systematic problem. Not excluding them. First failures:\n  %s"
+      ),
+      n_failed, length(failed), 100 * max_fraction,
+      paste(utils::head(sprintf("%s: %s", files[failed], reasons[failed]), 5), collapse = "\n  ")
+    ), call. = FALSE)
+  }
+  invisible(n_failed)
+}
+
 #' Obiwarp-align each file against the reference separately, dropping
 #' files that fail instead of failing the whole group.
 #'
@@ -518,6 +544,7 @@ robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker
     }
   }
 
+  check_alignment_failures(status[candidate_idx] == "excluded", reason[candidate_idx], basename(filepaths[candidate_idx]))
   if (is.null(reference_rt)) {
     stop("Every file failed to align against the reference -- nothing usable survived.", call. = FALSE)
   }
@@ -570,38 +597,29 @@ flag_alignment_shifts <- function(log, batches = NULL, factor = ALIGNMENT_SHIFT_
   log
 }
 
-#' Align retention times, group peaks into features and fill gaps.
-#'
-#' - Grouping is by `sample_type` with `minFraction = 0.2` (xcms default
-#'   0.5), so features specific to some study samples aren't dropped;
-#'   filtering is a later stage.
-#' - Blanks get an NA group, so blanks alone can't create a feature; they
-#'   still join and get filled for every feature that forms.
+#' Obiwarp-align a group against one reference file, log each file's
+#' outcome and flag unusually large shifts.
 #'
 #' @param xdata XCMSnExp with peaks picked (possibly several combined with c()).
 #' @param sample_types `sample_type` per file, in xdata order.
-#' @param retgroup_params `run_retgroup_optimization()` result; NULL = xcms defaults.
+#' @param obiwarp_param Fixed obiwarp settings (`build_obiwarp_param()`).
 #' @param injection_order,qc_flagged Per file, for `select_center_sample()`.
 #'   `injection_order` must be the real chronological rank, not row order.
 #' @param center_sample_mode "qc" (`select_center_sample()`) or "middle"
 #'   (xcms's positional middle file).
-#' @param n_workers Workers for fillChromPeaks().
-#' @param alignment_n_workers Workers for `robust_adjust_rtime()`; usually
-#'   lower, since each worker holds a full copy of `xdata`.
+#' @param n_workers Workers for `robust_adjust_rtime()`; each holds a full
+#'   copy of `xdata`.
 #' @param out_dir If given, alignment_log.csv is written there.
 #' @param batches Batch per file, for `flag_alignment_shifts()`.
-#' @return list(xdata = aligned, grouped, filled XCMSnExp; kept_idx = input
-#'   indices of the files it contains; log = the alignment log, with shift
-#'   flags). Callers must filter their other per-file vectors by `kept_idx`.
-align_and_correspond <- function(xdata, sample_types, retgroup_params = NULL, injection_order = NULL,
-                                  qc_flagged = NULL, center_sample_mode = "qc",
-                                  n_workers = default_worker_count(), alignment_n_workers = n_workers,
-                                  out_dir = NULL, batches = NULL) {
-  obiwarp_param <- if (!is.null(retgroup_params)) retgroup_params$obiwarp else xcms::ObiwarpParam()
-
+#' @return list(xdata = aligned XCMSnExp; kept_idx = input indices of the
+#'   files it contains; log = the alignment log, with shift flags). Callers
+#'   must filter their other per-file vectors by `kept_idx`.
+align_group <- function(xdata, sample_types, obiwarp_param, injection_order = NULL,
+                        qc_flagged = NULL, center_sample_mode = "qc",
+                        n_workers = default_worker_count(), out_dir = NULL, batches = NULL) {
   obiwarp_param@centerSample <- center_sample_index(sample_types, injection_order, qc_flagged, center_sample_mode)
 
-  align_result <- robust_adjust_rtime(xdata, obiwarp_param, n_workers = alignment_n_workers)
+  align_result <- robust_adjust_rtime(xdata, obiwarp_param, n_workers = n_workers)
   align_result$log <- flag_alignment_shifts(align_result$log, batches)
   shift_flagged <- which(align_result$log$shift_flagged)
   if (length(shift_flagged) > 0) {
@@ -614,8 +632,6 @@ align_and_correspond <- function(xdata, sample_types, retgroup_params = NULL, in
       ), collapse = ", ")
     ))
   }
-  xdata <- align_result$xdata
-  sample_types <- sample_types[align_result$kept_idx]
 
   if (!is.null(out_dir)) {
     dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -631,12 +647,29 @@ align_and_correspond <- function(xdata, sample_types, retgroup_params = NULL, in
     ))
   }
 
+  align_result
+}
+
+#' Group aligned peaks into features and fill gaps.
+#'
+#' - Grouping is by `sample_type` with `minFraction = 0.2` (xcms default
+#'   0.5), so features specific to some study samples aren't dropped;
+#'   filtering is a later stage.
+#' - Blanks get an NA group, so blanks alone can't create a feature; they
+#'   still join and get filled for every feature that forms.
+#'
+#' @param xdata Aligned XCMSnExp (`align_group()`).
+#' @param sample_types `sample_type` per file, in xdata order.
+#' @param density_bounds list(bw, binSize) (`run_density_optimization()`);
+#'   NULL = xcms defaults.
+#' @param n_workers Workers for fillChromPeaks().
+#' @return Grouped, filled XCMSnExp.
+correspond_and_fill <- function(xdata, sample_types, density_bounds = NULL, n_workers = default_worker_count()) {
   # NA groups don't count towards minFraction (xcms tables them out).
   density_groups <- ifelse(sample_types == "Blank", NA_character_, sample_types)
-  # Tuned bw/binSize if given (NULL adds nothing, leaving xcms defaults).
   density_param <- do.call(xcms::PeakDensityParam, c(
     list(sampleGroups = density_groups, minFraction = CORRESPONDENCE_MIN_FRACTION),
-    retgroup_params$density_bounds
+    density_bounds
   ))
 
   # groupChromPeaks() has no parallel option for XCMSnExp.
@@ -644,15 +677,13 @@ align_and_correspond <- function(xdata, sample_types, retgroup_params = NULL, in
   xdata <- xcms::groupChromPeaks(xdata, param = density_param)
 
   message("Running fillChromPeaks()...")
-  xdata <- xcms::fillChromPeaks(xdata, param = xcms::ChromPeakAreaParam(), BPPARAM = bp_workers(n_workers))
-
-  list(xdata = xdata, kept_idx = align_result$kept_idx, log = align_result$log)
+  xcms::fillChromPeaks(xdata, param = xcms::ChromPeakAreaParam(), BPPARAM = bp_workers(n_workers))
 }
 
 #' Feature table: feature definitions, detected/filled counts, and one
 #' intensity column per sample.
 #'
-#' @param xdata Output of `align_and_correspond()`.
+#' @param xdata Output of `correspond_and_fill()`.
 #' @param sample_names Column name per file, in xdata order.
 #' @param sample_types `sample_type` per file, in xdata order.
 #' @return data.frame, one row per feature.
@@ -667,7 +698,7 @@ build_feature_table <- function(xdata, sample_names, sample_types) {
   detected <- feature_detected_matrix(xdata)
   filled <- !is.na(feature_values) & !detected
   # xcms counts, per sample type, the files with a detected peak in each
-  # feature, but blanks have no correspondence group (align_and_correspond()),
+  # feature, but blanks have no correspondence group (correspond_and_fill()),
   # so it gives them no column. Same count, for blanks:
   if (any(sample_types == "Blank")) {
     feature_defs$Blank <- rowSums(detected[, sample_types == "Blank", drop = FALSE])
@@ -686,7 +717,7 @@ build_feature_table <- function(xdata, sample_names, sample_types) {
 #' TRUE where a feature value is a detected peak, FALSE where it was
 #' gap-filled or is missing.
 #'
-#' @param xdata Output of `align_and_correspond()`.
+#' @param xdata Output of `correspond_and_fill()`.
 #' @return Logical matrix, features x files.
 feature_detected_matrix <- function(xdata) {
   !is.na(xcms::featureValues(xdata, value = "into", filled = FALSE))
@@ -696,7 +727,7 @@ feature_detected_matrix <- function(xdata) {
 #' sample_name, is_filled, ms_level and feature columns added),
 #' feature_table.csv and feature_table_detected.csv.
 #'
-#' @param xdata Output of `align_and_correspond()`.
+#' @param xdata Output of `correspond_and_fill()`.
 #' @param feature_table `build_feature_table()` result.
 #' @param out_dir Group's output directory.
 #' @param sample_names Same vector given to `build_feature_table()`.

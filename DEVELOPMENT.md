@@ -23,14 +23,45 @@ specifically to catch a logic slip before it costs a real (slow) Docker run.
 A green test suite says nothing about whether the actual xcms/IPO2/IPO
 integration works, though — only a real pipeline run confirms that.
 
+## Design decisions
+
+### obiwarp settings are fixed, not tuned by IPO (2026-12-01)
+
+obiwarp runs with fixed settings: xcms's defaults, or per method in
+`R/instrument_params.R` (`alignment$obiwarp`). IPO only tunes peak-density
+grouping (`bw`, `binSize`), on QCs that are already aligned.
+
+- **Why:** IPO tunes obiwarp through xcms's legacy `retcor.obiwarp()`, which
+  always cuts each file at its first scan-time gap (> 5x the median scan
+  interval, hard-coded). MRT files have a ~0.7 s lockmass gap every 30 s,
+  the first right after scan 1, so every IPO trial aligned only the first
+  0.1 s and the tuning had no effect. The pipeline's own obiwarp call
+  (xcms 4 `adjustRtime()`) has the cut switched off
+  (`rtimeDifferenceThreshold`, `OBIWARP_GAP_THRESHOLD`); IPO can't use it.
+  Before commit 3c37b6c, the pipeline's own alignment was cut the same way,
+  so earlier MRT runs were effectively not retention-time aligned.
+- **Rejected, A:** patch legacy `retcor.obiwarp()` in every R process,
+  including IPO's own worker processes (only possible via `.Rprofile`). A
+  hidden patch of a package, fragile across xcms versions, and much slower
+  tuning.
+- **Not yet, C:** our own search over a few obiwarp settings with xcms 4's
+  `adjustRtime()`, scored on retention-time agreement across QCs. Clean, but
+  new code: do it if fixed settings turn out not to be good enough.
+- **Revisit if** alignment looks poor on real data: a known compound or
+  internal standard spreads in retention time across aligned QCs by more
+  than about a peak width, or many files get `shift_flagged`.
+
 ## Known rough edges
 
-- `IPO::optimizeRetGroup()` (retention-time/correspondence optimization) is a
-  first integration of the legacy `IPO` package — less battle-tested than the
-  centWave (`IPO2`) side. Watch it closely on new data.
-- Retgroup search doesn't checkpoint mid-run yet, unlike centWave's -- an
-  interrupted run re-does the whole DoE search from scratch (the final result
-  is still cached to `retgroup_params.rds` once it completes). A safe
+- `IPO::optimizeRetGroup()` (peak-density grouping optimization, run with
+  `retcorMethod = "none"` on already-aligned QCs) is a first integration of
+  the legacy `IPO` package -- less battle-tested than the centWave (`IPO2`)
+  side. Watch it closely on new data. IPO 1.38 rejects `"none"` in its own
+  parameter check (a bug); `patch_ipo_retgroup_check()` wraps that one check.
+- The grouping search doesn't checkpoint mid-run, unlike centWave's -- an
+  interrupted run re-does it from scratch (the final result is cached to
+  `density_params.rds` once it completes). Without alignment in each trial
+  it's quick, so this matters less than it did. A safe
   round-boundary checkpoint is feasible (see `retGroupCalcExperimentsCluster`
   in the `IPO` package source) but not yet implemented -- deliberately held
   off since it'd only ever be a warm-start, not a true resume.

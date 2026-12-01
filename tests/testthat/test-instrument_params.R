@@ -68,16 +68,15 @@ test_that("build_ipo2_search_space translates bounds into optimVars/lower/upper"
   )
 })
 
-test_that("build_alignment_params gives the shape run_retgroup_optimization() returns", {
+test_that("build_obiwarp_param uses the configured settings, else xcms defaults", {
   skip_if_not_installed("xcms")
-  params <- build_alignment_params(list(
-    obiwarp = list(binSize = 0.8, response = 1, gapInit = 0.3, gapExtend = 2.4),
-    density = list(bw = 3.5, binSize = 0.01)
-  ))
-  expect_s4_class(params$obiwarp, "ObiwarpParam")
-  expect_equal(params$obiwarp@binSize, 0.8)
-  expect_equal(params$obiwarp@gapExtend, 2.4)
-  expect_equal(params$density_bounds, list(bw = 3.5, binSize = 0.01))
+  param <- build_obiwarp_param(list(obiwarp = list(binSize = 0.8, gapExtend = 2.4)))
+  expect_s4_class(param, "ObiwarpParam")
+  expect_equal(param@binSize, 0.8)
+  expect_equal(param@gapExtend, 2.4)
+  expect_equal(param@response, xcms::ObiwarpParam()@response)
+  expect_equal(build_obiwarp_param(NULL)@binSize, xcms::ObiwarpParam()@binSize)
+  expect_equal(build_obiwarp_param(list(density = list(bw = 2, binSize = 0.01)))@binSize, xcms::ObiwarpParam()@binSize)
 })
 
 test_that("every configured alignment entry has the expected fields", {
@@ -88,7 +87,10 @@ test_that("every configured alignment entry has the expected fields", {
   }
   collect(INSTRUMENT_PARAMS)
   for (entry in Filter(function(e) !is.null(e$alignment), entries)) {
-    expect_setequal(names(entry$alignment$obiwarp), c("binSize", "response", "gapInit", "gapExtend"))
-    expect_setequal(names(entry$alignment$density), c("bw", "binSize"))
+    expect_true(all(names(entry$alignment) %in% c("obiwarp", "density")))
+    expect_true(all(names(entry$alignment$obiwarp) %in% c("binSize", "response", "gapInit", "gapExtend")))
+    if (!is.null(entry$alignment$density)) {
+      expect_setequal(names(entry$alignment$density), c("bw", "binSize"))
+    }
   }
 })

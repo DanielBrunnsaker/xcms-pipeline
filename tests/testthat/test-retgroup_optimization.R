@@ -149,13 +149,6 @@ test_that("select_retgroup_qc_idx subsampling ignores rows excluded by qc_flagge
   expect_equal(result$idx, c(1, 4))
 })
 
-test_that("retgroup_center_in_subset picks the subset file nearest the group median", {
-  injection_order <- c(1, 10, 20, 30, 40, 50, 100)
-  # Group median is 30; subset holds indices 1, 3, 5, 7 (orders 1, 20, 40, 100).
-  expect_equal(retgroup_center_in_subset(c(1, 3, 5, 7), injection_order), 2)
-  expect_equal(retgroup_center_in_subset(c(1, 3, 5), NULL), 2)
-})
-
 test_that("peak_fingerprint changes when peaks change and has one row per sample", {
   cp <- cbind(mz = c(100, 200, 300), rt = c(10, 20, 30), into = c(1, 2, 3), maxo = 1, sample = c(1, 1, 2))
   fp <- peak_fingerprint(cp)

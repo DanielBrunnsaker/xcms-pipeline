@@ -12,7 +12,8 @@
 #                       batch: one per batch
 #   ipo_subset_size     files (or batches) IPO2 searches on, default 4
 #   ipo_fresh           true: ignore all caches/checkpoints; default false
-#   retgroup_qc_type    auto (default, sQC then ltQC), sQC or ltQC
+#   retgroup_qc_type    QC type for tuning peak grouping: auto (default, sQC
+#                       then ltQC), sQC or ltQC
 #   center_sample       qc (default): non-flagged QC nearest the median
 #                       injection order; middle: xcms's positional default
 #   injection_check     what to do with failed injections (R/injection_check.R):
@@ -122,8 +123,11 @@ write_run_info(run_info_path, args, list(
     "fail if peak count < threshold x batch %g quantile of Sample + sQC (min %d reference files); thresholds: %s",
     INJECTION_REFERENCE_QUANTILE, INJECTION_MIN_REFERENCE, format_thresholds(INJECTION_THRESHOLDS)
   ),
-  alignment_shift_flag = sprintf("max shift > %g x batch 75th percentile (flag only)", ALIGNMENT_SHIFT_FACTOR),
+  obiwarp = "fixed settings (R/instrument_params.R `alignment$obiwarp`, else xcms defaults), not tuned",
   obiwarp_rtimeDifferenceThreshold = OBIWARP_GAP_THRESHOLD,
+  alignment_shift_flag = sprintf("max shift > %g x batch 75th percentile (flag only)", ALIGNMENT_SHIFT_FACTOR),
+  alignment_max_failed = sprintf("stop if obiwarp fails for > %g%% of a group's files", 100 * ALIGNMENT_MAX_FAILED_FRACTION),
+  peak_density_tuning = "IPO::optimizeRetGroup(retcorMethod = 'none') on aligned QCs (bw, binSize; minfrac 0.8 for scoring)",
   correspondence_minFraction = CORRESPONDENCE_MIN_FRACTION,
   blanks_in_correspondence = "NA group: cannot make a feature qualify, still gap-filled",
   workers_default = default_worker_count(),
@@ -221,29 +225,34 @@ process_group <- function(group_name, group_sheet) {
     message("  injection_check = flag: failed injections reported but kept.")
   }
 
-  message(sprintf("\n--- Optimizing retention-time/correspondence params for group: %s ---", group_name))
   instrument_config <- get_instrument_params(group_instrument(sheet), sheet$column[1], sheet$polarity[1])
-  retgroup_params <- run_retgroup_optimization(
-    xdata, out_dir, sheet$sample_type,
-    batches = sheet$batch, injection_order = sheet$injection_order,
-    qc_flagged = sheet$qc_flagged,
-    qc_type = if (tolower(retgroup_qc_type) == "auto") NULL else retgroup_qc_type,
-    fresh = ipo_fresh,
-    fallback = instrument_config$alignment
-  )
 
-  message(sprintf("\n--- Aligning and grouping peaks for group: %s ---", group_name))
-  # At most 4/8 workers: this runs on the full group and each worker holds a
-  # lot in memory.
-  aligned <- align_and_correspond(
-    xdata, sheet$sample_type, retgroup_params,
+  message(sprintf("\n--- Aligning retention times for group: %s ---", group_name))
+  # Fixed obiwarp settings, not tuned (see R/retgroup_optimization.R). At
+  # most 4 workers: each holds a copy of the whole group.
+  aligned <- align_group(
+    xdata, sheet$sample_type, build_obiwarp_param(instrument_config$alignment),
     injection_order = sheet$injection_order, qc_flagged = sheet$qc_flagged,
-    center_sample_mode = center_sample_mode, n_workers = 8, alignment_n_workers = 4,
+    center_sample_mode = center_sample_mode, n_workers = 4,
     out_dir = out_dir, batches = sheet$batch
   )
   xdata <- aligned$xdata
   # Files that failed alignment were dropped; keep the sheet in sync.
   sheet <- sheet[aligned$kept_idx, , drop = FALSE]
+
+  message(sprintf("\n--- Optimizing peak-density grouping params for group: %s ---", group_name))
+  density_bounds <- run_density_optimization(
+    xdata, out_dir, sheet$sample_type,
+    batches = sheet$batch, injection_order = sheet$injection_order,
+    qc_flagged = sheet$qc_flagged,
+    qc_type = if (tolower(retgroup_qc_type) == "auto") NULL else retgroup_qc_type,
+    fresh = ipo_fresh,
+    fallback = instrument_config$alignment$density
+  )
+
+  message(sprintf("\n--- Grouping peaks and filling gaps for group: %s ---", group_name))
+  # At most 8 workers, for the same reason.
+  xdata <- correspond_and_fill(xdata, sheet$sample_type, density_bounds, n_workers = 8)
 
   feature_table <- build_feature_table(xdata, sheet$sample_label, sheet$sample_type)
   save_peak_picking_outputs(xdata, feature_table, out_dir, sheet$sample_label)

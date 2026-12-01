@@ -1,15 +1,24 @@
-# Retention-time alignment + correspondence parameter search, using the
-# legacy Bioconductor `IPO` package (IPO2 only covers centWave).
+# Peak-density grouping parameter search (bw, binSize) on obiwarp-aligned QC
+# files, using the legacy Bioconductor `IPO` package (IPO2 only covers
+# centWave).
 #
+# - obiwarp itself isn't tuned. IPO can only tune it through xcms's legacy
+#   obiwarp, which always cuts files at their first scan-time gap (> 5x the
+#   median scan interval; no setting turns this off). MRT files have a
+#   lockmass gap every 30 s, the first right after scan 1, so every IPO trial
+#   aligned only each file's first 0.1 s and the tuning had no effect.
+#   obiwarp runs with fixed settings instead (R/instrument_params.R, else
+#   xcms's defaults). Design choice and alternatives: DEVELOPMENT.md,
+#   "Design decisions"; revisit if alignment turns out poor on real data.
 # - Runs on QC files only: IPO scores "one peak per injection of the same
-#   sample", which only measures alignment quality on repeated injections of
+#   sample", which only measures grouping quality on repeated injections of
 #   one sample. A group with too few usable QCs gets the method's fixed
 #   values from R/instrument_params.R instead (no tuning on study samples).
 # - sQC and ltQC are never pooled: they're different matrices, each
 #   consistent with itself but not with each other.
 # - `minfrac` is fixed at 0.8 for the search's scoring only; the final table
-#   uses align_and_correspond()'s minFraction = 0.2. Only the obiwarp and
-#   density bw/binSize settings are adopted.
+#   uses correspond_and_fill()'s minFraction = 0.2. Only bw and binSize are
+#   adopted.
 
 #' Log how many batches have at least one non-flagged sQC/ltQC. Diagnostic
 #' only, so coverage gaps are visible before alignment runs.
@@ -39,11 +48,11 @@ report_qc_batch_coverage <- function(group_sheet) {
   }
 }
 
-#' Pick the QC files for the retgroup search: the first QC type with at
+#' Pick the QC files for the grouping search: the first QC type with at
 #' least `min_qc` non-flagged files, in the order `qc_type` (if forced), sQC,
 #' ltQC, then up to `n_per_batch` per batch spread across injection order.
 #' Batches without that type simply aren't represented. Every search
-#' evaluation re-aligns all files passed in, so subsampling keeps a large
+#' evaluation regroups all files passed in, so subsampling keeps a large
 #' study's cost down while still covering every batch.
 #'
 #' @param sample_types `sample_type` per file.
@@ -92,20 +101,6 @@ select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order
   NULL
 }
 
-#' IPO's obiwarp reference within the search subset: the file closest to the
-#' whole group's median injection order, matching `select_center_sample()`.
-#'
-#' @param qc_idx Indices of the search subset into the full group.
-#' @param injection_order Full group's injection_order (NULL = input order).
-#' @return 1-based index into `qc_idx`.
-retgroup_center_in_subset <- function(qc_idx, injection_order) {
-  if (is.null(injection_order)) {
-    return(as.integer(ceiling(length(qc_idx) / 2)))
-  }
-  target <- stats::median(injection_order, na.rm = TRUE)
-  which.min(abs(injection_order[qc_idx] - target))
-}
-
 #' Compact fingerprint of a chromPeaks() matrix (per-sample peak count and
 #' column sums) for cache keys; the full matrix can be hundreds of MB.
 #'
@@ -120,11 +115,36 @@ peak_fingerprint <- function(chrom_peaks) {
   )
 }
 
-#' Run IPO's retention-time/correspondence search for one group, cached to
-#' `retgroup_params.rds` (recomputed if the QC files or their peaks change).
-#' Without enough usable QCs, returns the fixed `fallback` values instead.
+#' Make IPO accept retcorMethod = "none", its documented no-alignment mode.
+#' IPO 1.38's checkRetGroupSetParams() only defines its parameter lists for
+#' "obiwarp" and "loess", so "none" fails with "object
+#' 'quantitative_parameters' not found". The wrapper checks "none" against
+#' the grouping parameters alone and leaves the other methods to IPO. Only
+#' optimizeRetGroup() calls the check, in this process, so IPO's worker
+#' processes don't need it. Safe to call repeatedly.
+patch_ipo_retgroup_check <- function() {
+  ns <- asNamespace("IPO")
+  if (isTRUE(attr(ns$checkRetGroupSetParams, "patched_for_none"))) {
+    return(invisible())
+  }
+  original <- ns$checkRetGroupSetParams
+  patched <- function(params) {
+    if (identical(params$retcorMethod, "none")) {
+      return(checkParams(params, c("minfrac", "minsamp", "bw", "mzwid", "max"), character(0), "sleep"))
+    }
+    original(params)
+  }
+  environment(patched) <- list2env(list(original = original), parent = ns)
+  attr(patched, "patched_for_none") <- TRUE
+  utils::assignInNamespace("checkRetGroupSetParams", patched, ns = "IPO")
+  invisible()
+}
+
+#' Run IPO's peak-density grouping search for one group, cached to
+#' `density_params.rds` (recomputed if the QC files or their aligned peaks
+#' change). Without enough usable QCs, returns the fixed `fallback` values.
 #'
-#' @param xdata Peak-picked, unaligned XCMSnExp for the whole group.
+#' @param xdata Aligned XCMSnExp for the whole group (align_group()).
 #' @param out_dir Group's output directory.
 #' @param sample_types `sample_type` per file in `xdata`.
 #' @param batches,injection_order Per file; passed to `select_retgroup_qc_idx()`.
@@ -133,19 +153,20 @@ peak_fingerprint <- function(chrom_peaks) {
 #' @param n_slaves Workers for IPO's own parallel::makeCluster().
 #' @param min_qc,n_per_batch See `select_retgroup_qc_idx()`.
 #' @param fresh If TRUE, discard any cached result first.
-#' @param fallback The instrument config's `alignment` entry
+#' @param fallback The instrument config's `alignment$density`
 #'   (R/instrument_params.R), used when there are too few QCs; NULL = none.
-#' @return list(obiwarp = ObiwarpParam, density_bounds = list(bw, binSize)).
-run_retgroup_optimization <- function(xdata, out_dir, sample_types, batches = NULL, injection_order = NULL,
-                                       qc_flagged = NULL, qc_type = NULL,
-                                       n_slaves = default_worker_count(),
-                                       min_qc = 2, n_per_batch = 5, fresh = FALSE, fallback = NULL) {
-  params_path <- file.path(out_dir, "retgroup_params.rds")
-  key_path <- file.path(out_dir, "retgroup_params_key.rds")
+#' @return list(bw, binSize) for xcms::PeakDensityParam().
+run_density_optimization <- function(xdata, out_dir, sample_types, batches = NULL, injection_order = NULL,
+                                     qc_flagged = NULL, qc_type = NULL,
+                                     n_slaves = default_worker_count(),
+                                     min_qc = 2, n_per_batch = 5, fresh = FALSE, fallback = NULL) {
+  params_path <- file.path(out_dir, "density_params.rds")
+  key_path <- file.path(out_dir, "density_params_key.rds")
+  history_path <- file.path(out_dir, "density_history.rds")
 
   if (fresh) {
     if (file.exists(params_path)) {
-      message("fresh = TRUE: ignoring cached retention-time/correspondence result, re-optimizing from scratch.")
+      message("fresh = TRUE: ignoring cached grouping result, re-optimizing from scratch.")
     }
     unlink(c(params_path, key_path))
   }
@@ -156,31 +177,29 @@ run_retgroup_optimization <- function(xdata, out_dir, sample_types, batches = NU
   if (is.null(qc_selection)) {
     if (is.null(fallback)) {
       stop(sprintf(paste(
-        "Fewer than %d usable sQC and ltQC files to tune retention-time/correspondence parameters on, and no",
-        "fixed `alignment` values for this instrument/column/polarity in R/instrument_params.R."
+        "Fewer than %d usable sQC and ltQC files to tune grouping parameters on, and no fixed",
+        "`alignment$density` values for this instrument/column/polarity in R/instrument_params.R."
       ), min_qc), call. = FALSE)
     }
     message(sprintf(
-      "WARNING: fewer than %d usable sQC and ltQC files in this group -- not tuning; using the fixed `alignment` values from R/instrument_params.R.",
+      "WARNING: fewer than %d usable sQC and ltQC files in this group -- not tuning; using the fixed `alignment$density` values from R/instrument_params.R.",
       min_qc
     ))
-    retgroup_params <- build_alignment_params(fallback)
+    density <- fallback[c("bw", "binSize")]
     # Keyed, so a later run with enough QCs tunes instead of reusing this.
-    write_keyed_cache(retgroup_params, params_path, key_path, list(fixed = fallback))
-    unlink(file.path(out_dir, "retgroup_history.rds"))
-    return(retgroup_params)
+    write_keyed_cache(density, params_path, key_path, list(fixed = fallback))
+    unlink(history_path)
+    return(density)
   }
   qc_idx <- qc_selection$idx
-  qc_xdata <- xcms::filterFile(xdata, file = qc_idx)
-  center_in_subset <- retgroup_center_in_subset(qc_idx, injection_order)
+  qc_xdata <- xcms::filterFile(xdata, file = qc_idx, keepAdjustedRtime = TRUE)
 
-  # What the cached result depends on: QC files, their peaks, the reference.
+  # What the cached result depends on: the QC files and their aligned peaks.
   cache_key <- list(
     qc_files = xcms::fileNames(qc_xdata),
-    peaks = peak_fingerprint(xcms::chromPeaks(qc_xdata)),
-    center = center_in_subset
+    peaks = peak_fingerprint(xcms::chromPeaks(qc_xdata))
   )
-  cached <- read_keyed_cache(params_path, key_path, cache_key, "retention-time/correspondence params")
+  cached <- read_keyed_cache(params_path, key_path, cache_key, "grouping params")
   if (!is.null(cached)) {
     return(cached)
   }
@@ -188,7 +207,7 @@ run_retgroup_optimization <- function(xdata, out_dir, sample_types, batches = NU
 
   if (!requireNamespace("IPO", quietly = TRUE)) {
     stop(
-      "IPO package not installed (needed for run_retgroup_optimization()) -- ",
+      "IPO package not installed (needed for run_density_optimization()) -- ",
       "see docker/install_packages.R.",
       call. = FALSE
     )
@@ -196,7 +215,7 @@ run_retgroup_optimization <- function(xdata, out_dir, sample_types, batches = NU
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   if (qc_selection$forced) {
-    message(sprintf("qc_type forced to %s for retention-time/correspondence optimization.", qc_selection$type))
+    message(sprintf("qc_type forced to %s for grouping optimization.", qc_selection$type))
   } else if (!is.null(qc_type)) {
     message(sprintf(
       "WARNING: qc_type forced to %s, but fewer than %d non-flagged %s files -- using %s instead.",
@@ -205,53 +224,43 @@ run_retgroup_optimization <- function(xdata, out_dir, sample_types, batches = NU
   }
   if (qc_selection$type == "ltQC" && is.null(qc_type)) {
     message(sprintf(
-      "Fewer than %d non-flagged sQC files; using ltQC instead (not pooled with sQC) for retention-time/correspondence optimization.",
+      "Fewer than %d non-flagged sQC files; using ltQC instead (not pooled with sQC) for grouping optimization.",
       min_qc
     ))
   }
 
   effective_batches <- if (is.null(batches)) rep("__all__", length(sample_types)) else batches
   message(sprintf(
-    "Restricting retention-time/correspondence search to %d QC file(s) across %d batch(es) (up to %d/batch, out of %d %s file(s) total)...",
+    "Restricting grouping search to %d aligned QC file(s) across %d batch(es) (up to %d/batch, out of %d %s file(s) total)...",
     length(qc_idx), length(unique(effective_batches[qc_idx])),
     n_per_batch, sum(sample_types == qc_selection$type, na.rm = TRUE), qc_selection$type
   ))
-  qc_sample_types <- sample_types[qc_idx]
 
   message("Converting to legacy xcmsSet for IPO::optimizeRetGroup()...")
   xset <- as(qc_xdata, "xcmsSet")
-  xcms::sampclass(xset) <- qc_sample_types
+  xcms::sampclass(xset) <- sample_types[qc_idx]
 
-  retgroup_starting_params <- IPO::getDefaultRetGroupStartingParams()
-  retgroup_starting_params$minfrac <- 0.8
-  # IPO defaults to the file with the most peaks as reference; use the same
-  # kind of reference as the final alignment instead. A scalar `center` is
-  # passed to retcor() as a fixed (not optimized) value.
-  retgroup_starting_params$center <- center_in_subset
-  message(sprintf(
-    "Using QC subset file %d (%s) as obiwarp reference for the search -- nearest the group's median injection order.",
-    center_in_subset, basename(xcms::fileNames(qc_xdata)[center_in_subset])
-  ))
+  # "none": the files are already aligned; IPO only regroups them.
+  patch_ipo_retgroup_check()
+  starting_params <- IPO::getDefaultRetGroupStartingParams("none")
+  starting_params$minfrac <- 0.8
 
-  message("Running IPO::optimizeRetGroup() (retention time + correspondence search)...")
+  message("Running IPO::optimizeRetGroup() (peak-density grouping search, no alignment)...")
   result <- IPO::optimizeRetGroup(
     xset = xset,
-    params = retgroup_starting_params,
+    params = starting_params,
     nSlaves = n_slaves,
     subdir = NULL,
     plot = FALSE
   )
 
   best <- result$best_settings
-  retgroup_params <- build_alignment_params(list(
-    obiwarp = list(binSize = best$profStep, response = best$response, gapInit = best$gapInit, gapExtend = best$gapExtend),
-    density = list(bw = best$bw, binSize = best$mzwid)
-  ))
+  density <- list(bw = best$bw, binSize = best$mzwid)
 
-  write_keyed_cache(retgroup_params, params_path, key_path, cache_key)
-  saveRDS(result, file.path(out_dir, "retgroup_history.rds"))
+  write_keyed_cache(density, params_path, key_path, cache_key)
+  saveRDS(result, history_path)
 
-  message(sprintf("Saved optimized retention-time/correspondence params to: %s", params_path))
+  message(sprintf("Saved optimized grouping params (bw %.3g, binSize %.3g) to: %s", density$bw, density$binSize, params_path))
 
-  retgroup_params
+  density
 }

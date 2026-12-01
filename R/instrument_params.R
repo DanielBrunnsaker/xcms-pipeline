@@ -8,12 +8,14 @@
 #   QC check.
 # - bounds: c(lower, upper) for each searched parameter (min_peakwidth,
 #   max_peakwidth, mzdiff, ppm).
-# - alignment: fixed obiwarp and peak-density values, used only for a group
-#   with too few usable QCs to tune them (R/retgroup_optimization.R):
-#     obiwarp = list(binSize, response, gapInit, gapExtend)
-#     density = list(bw, binSize)
-#   Copy them from a good QC-tuned run's retgroup_params.rds of the same
-#   method (README, "What to modify"). NULL: such a group stops instead.
+# - alignment (optional):
+#     obiwarp = list(binSize, response, gapInit, gapExtend), any subset:
+#       fixed obiwarp settings; obiwarp is never tuned (see
+#       R/retgroup_optimization.R). Unset ones use xcms's defaults.
+#     density = list(bw, binSize): peak-density values for a group with too
+#       few usable QCs to tune them. Copy them from a good QC-tuned run's
+#       density_params.rds of the same method (README, "What to modify").
+#       Unset: such a group stops instead.
 
 INSTRUMENT_PARAMS <- list(
   MRT = list(
@@ -30,7 +32,7 @@ INSTRUMENT_PARAMS <- list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
         ),
-        alignment = NULL # TODO: from a QC-tuned MRT/RP/POS run
+        alignment = NULL # TODO: density from a QC-tuned MRT/RP/POS run
       ),
       NEG = list(
         starting_values = list(
@@ -41,7 +43,7 @@ INSTRUMENT_PARAMS <- list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
         ),
-        alignment = NULL # TODO: from a QC-tuned MRT/RP/NEG run
+        alignment = NULL # TODO: density from a QC-tuned MRT/RP/NEG run
       )
     ),
     HILIC = list(
@@ -55,7 +57,7 @@ INSTRUMENT_PARAMS <- list(
         # the lower bound sits just below the -0.001 start.
         mzdiff = c(-0.0015, 0.01), ppm = c(5, 18)
       ),
-      alignment = NULL # TODO: from a QC-tuned MRT/HILIC run
+      alignment = NULL # TODO: density from a QC-tuned MRT/HILIC run
     )
   ),
   SynaptXS = list(
@@ -169,18 +171,13 @@ build_centwave_param <- function(starting_values) {
   )
 }
 
-#' Alignment/correspondence parameters from an `alignment` entry (see file
-#' header), in the shape `run_retgroup_optimization()` returns. Also builds
-#' the IPO-tuned result, so tuned and fixed values are used the same way.
+#' obiwarp settings from an `alignment` entry (see file header); xcms's
+#' defaults for any not given.
 #'
-#' @param alignment list(obiwarp = list(binSize, response, gapInit,
-#'   gapExtend), density = list(bw, binSize)).
-#' @return list(obiwarp = ObiwarpParam, density_bounds = list(bw, binSize)).
-build_alignment_params <- function(alignment) {
-  list(
-    obiwarp = do.call(xcms::ObiwarpParam, alignment$obiwarp),
-    density_bounds = alignment$density[c("bw", "binSize")]
-  )
+#' @param alignment The config's `alignment` entry, or NULL.
+#' @return xcms::ObiwarpParam.
+build_obiwarp_param <- function(alignment) {
+  do.call(xcms::ObiwarpParam, as.list(alignment$obiwarp))
 }
 
 #' Convert a config entry into the inputs `IPO2::optimXCMS()` expects. The

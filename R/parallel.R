@@ -27,7 +27,7 @@ default_worker_count <- function(headroom = 2) {
 #' `default_worker_count()` so `XCMS_PIPELINE_CORES` limits every step.
 #'
 #' @param workers Worker count; memory-heavy full-group steps ask for fewer
-#'   (see `align_and_correspond()`).
+#'   (see `align_group()`, `correspond_and_fill()`).
 bp_workers <- function(workers = default_worker_count()) {
   BiocParallel::SnowParam(workers = min(workers, default_worker_count()), progressbar = TRUE)
 }

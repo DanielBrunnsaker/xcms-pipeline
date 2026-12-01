@@ -15,7 +15,7 @@ append_note <- function(notes, where, text) {
 #' failed): their columns are then NA.
 #'
 #' @param injection `check_injections()` result, every file in the group.
-#' @param alignment_log `align_and_correspond()`'s log, or NULL.
+#' @param alignment_log `align_group()`'s log, or NULL.
 #' @param feature_table `build_feature_table()` result, or NULL.
 #' @param final_filepaths Files in the feature table, in column order.
 #' @return data.frame, one row per file.

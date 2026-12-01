@@ -32,7 +32,8 @@ flag_low_feature_counts <- function(counts, sample_types, batches, fraction = 0.
 #'   QC failed is still caught against its samples.
 #' - Secondary, more lenient: aligned feature count, per sample_type against
 #'   the group and batch median. A QC whose peaks don't match its peers is a
-#'   poor anchor for later correction. A QC obiwarp can't align is flagged.
+#'   poor anchor for later correction. A QC obiwarp can't align is flagged
+#'   (but if many can't, alignment stops: check_alignment_failures()).
 #'
 #' @param qc_sheet Sample sheet rows for the QCs to check.
 #' @param reference_sheet Study samples used only as reference; NULL = none.
@@ -82,34 +83,25 @@ check_qc_quality <- function(qc_sheet, reference_sheet = NULL, thresholds = INJE
     xdata_qc <- xcms::filterFile(xdata, file = align_idx)
     sheet_qc <- qc_sheet[align_idx, , drop = FALSE]
 
-    obiwarp_param <- xcms::ObiwarpParam()
+    # The same fixed obiwarp settings as run_peak_picking.R.
+    obiwarp_param <- build_obiwarp_param(instrument_config$alignment)
     obiwarp_param@centerSample <- center_sample_index(sheet_qc$sample_type, sheet_qc$injection_order)
 
+    # Not caught: if many files fail, the cause is systematic and this
+    # check stops (check_alignment_failures()) rather than flag them all.
     message("Aligning QC files (per file, against the median-time QC)...")
-    align_result <- tryCatch(
-      robust_adjust_rtime(xdata_qc, obiwarp_param, n_workers = 4),
-      error = function(e) {
-        message(sprintf(
-          "QC alignment failed for every file (%s) -- aligned-feature-count check unavailable for this group.",
-          conditionMessage(e)
-        ))
-        NULL
-      }
+    align_result <- robust_adjust_rtime(xdata_qc, obiwarp_param, n_workers = 4)
+    excluded <- align_result$log$status == "excluded"
+    alignment_failed[align_idx[excluded]] <- TRUE
+    alignment_reason[align_idx[excluded]] <- align_result$log$reason[excluded]
+
+    aligned_idx <- align_idx[align_result$kept_idx]
+    xdata_aligned <- xcms::groupChromPeaks(
+      align_result$xdata,
+      param = xcms::PeakDensityParam(sampleGroups = qc_sheet$sample_type[aligned_idx])
     )
-
-    if (!is.null(align_result)) {
-      excluded <- align_result$log$status == "excluded"
-      alignment_failed[align_idx[excluded]] <- TRUE
-      alignment_reason[align_idx[excluded]] <- align_result$log$reason[excluded]
-
-      aligned_idx <- align_idx[align_result$kept_idx]
-      xdata_aligned <- xcms::groupChromPeaks(
-        align_result$xdata,
-        param = xcms::PeakDensityParam(sampleGroups = qc_sheet$sample_type[aligned_idx])
-      )
-      feature_vals <- xcms::featureValues(xdata_aligned, value = "into")
-      aligned_feature_count[aligned_idx] <- colSums(!is.na(feature_vals))
-    }
+    feature_vals <- xcms::featureValues(xdata_aligned, value = "into")
+    aligned_feature_count[aligned_idx] <- colSums(!is.na(feature_vals))
   } else {
     message("Fewer than 2 QC files passed the peak-count check -- aligned-feature-count check unavailable.")
   }

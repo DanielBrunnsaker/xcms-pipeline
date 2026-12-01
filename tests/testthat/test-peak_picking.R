@@ -329,3 +329,14 @@ test_that("build_feature_table adds a Blank count (blank files with a detected p
   no_blanks <- build_feature_table(NULL, c("S1", "S2", "Q1", "S3"), c("Sample", "Sample", "sQC", "Sample"))
   expect_false("Blank" %in% names(no_blanks))
 })
+
+test_that("check_alignment_failures allows a few failures but stops on many", {
+  files <- sprintf("f%02d.mzML", 1:40)
+  reasons <- rep("argument of length 0", 40)
+  # 2 of 40 = 5%: still bad files, not a systematic problem.
+  expect_silent(check_alignment_failures(seq_len(40) <= 2, reasons, files))
+  # One failure is always allowed, even in a small group.
+  expect_silent(check_alignment_failures(c(TRUE, FALSE, FALSE), reasons[1:3], files[1:3]))
+  # 3 of 40 = 7.5%: stops, naming the first failures.
+  expect_error(check_alignment_failures(seq_len(40) <= 3, reasons, files), "3 of 40 files.*f01.mzML: argument of length 0")
+})

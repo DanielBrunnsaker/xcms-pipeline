@@ -2,8 +2,8 @@
 
 Untargeted LC-MS preprocessing: mzML files in, one aligned feature table per
 column × polarity (e.g. `RP_POS`) out. Steps per group: IPO2-tuned centWave
-peak picking → failed-injection check → obiwarp alignment → peak-density
-correspondence → gap filling. Blank filtering, batch correction and
+peak picking → failed-injection check → obiwarp alignment → IPO-tuned
+peak-density correspondence → gap filling. Blank filtering, batch correction and
 downstream statistics are not part of it.
 
 Modeled after [MetaboComp/xcms_pipeline](https://github.com/MetaboComp/xcms_pipeline).
@@ -93,7 +93,7 @@ before it.
 | `ipo_scope` | `global` | `global`: one centWave tuning per group. `batch`: one per batch. |
 | `ipo_subset_size` | `4` | Number of QC files (or batches) IPO2 tunes on. |
 | `ipo_fresh` | `false` | `true` ignores every cache and checkpoint and starts over. |
-| `retgroup_qc_type` | `auto` | QC type used to tune alignment/correspondence: `auto` (sQC, else ltQC), or prefer `sQC` or `ltQC`. With fewer than 2 usable of both, the fixed values in `R/instrument_params.R` are used. |
+| `retgroup_qc_type` | `auto` | QC type used to tune peak grouping: `auto` (sQC, else ltQC), or prefer `sQC` or `ltQC`. With fewer than 2 usable of both, the fixed `density` values in `R/instrument_params.R` are used. |
 | `center_sample` | `qc` | Obiwarp reference: `qc` picks the non-flagged QC nearest the median injection order; `middle` uses xcms's positional default. |
 | `injection_check` | `exclude` | `exclude` drops failed injections; `flag` keeps them (but never as the alignment reference); `stop` writes the check and stops before alignment. |
 
@@ -161,23 +161,21 @@ for every flagged QC.
 |---|---|
 | Which files are used, their type, their instrument | The sample sheet (`include`, `sample_type`, `instrument`). No code changes needed. |
 | centWave starting values and IPO2 search bounds per instrument/column/polarity | `R/instrument_params.R` |
-| Fixed alignment values for a group without enough QCs to tune them | `alignment` in `R/instrument_params.R` (see below) |
+| obiwarp settings (fixed, never tuned; xcms defaults otherwise), and grouping values for a group without enough QCs to tune them | `alignment` in `R/instrument_params.R` (see below) |
 | Failed-injection rule (25% for study samples, 50% for QCs, 75th percentile, minimum 3 reference files) | Constants at the top of `R/injection_check.R` |
-| Alignment shift flag (4×), correspondence `minFraction` (0.2) | Constants at the top of `R/peak_picking.R` |
+| Alignment shift flag (4×), alignment-failure stop (5%), correspondence `minFraction` (0.2) | Constants at the top of `R/peak_picking.R` |
 | Core count | The `XCMS_PIPELINE_CORES` environment variable (caps every step) |
 
-To fill in `alignment`, copy the tuned values from a good run of the same
-method (one tuned on sQC across many batches):
+To fill in `alignment$density`, copy the tuned values from a good run of
+the same method (one tuned on sQC across many batches):
 
 ```
-docker run --rm -v /path/to/data:/data xcms-pipeline Rscript -e '
-  suppressMessages(library(xcms)); p <- readRDS("/data/output/RP_POS/retgroup_params.rds")
-  dput(list(obiwarp = list(binSize = p$obiwarp@binSize, response = p$obiwarp@response,
-    gapInit = p$obiwarp@gapInit, gapExtend = p$obiwarp@gapExtend), density = p$density_bounds))'
+sudo docker run --rm -v /path/to/data:/data xcms-pipeline Rscript -e '
+  dput(readRDS("/data/output/RP_POS/density_params.rds"))'
 ```
 
 Until it's filled in, a group with fewer than 2 usable sQC and fewer than 2
-usable ltQC stops before alignment. The other groups still run.
+usable ltQC stops after alignment. The other groups still run.
 
 Every run records these settings in `run_info_<timestamp>.txt`. Changing a
 threshold doesn't invalidate the peak-picking caches, so a rerun is cheap.
@@ -203,7 +201,7 @@ output/
     peaks/xdata.rds                 the final XCMSnExp object
     ipo_params.rds, ipo_history.*   tuned centWave parameters (under <batch>/ in batch scope)
     batch_centwave_params.csv       batch scope: every batch's parameters side by side
-    retgroup_params.rds, retgroup_history.rds   tuned alignment/correspondence parameters
+    density_params.rds, density_history.rds   tuned peak-density grouping parameters (bw, binSize)
     picked_peaks.rds, *_key.rds     caches (safe to delete; they're recomputed)
 ```
 
@@ -225,16 +223,20 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
   25%, and QC injections (sQC and ltQC) with fewer than 50%, of this
   reference were considered failed injections and excluded prior to
   alignment."*
-- **Alignment**: obiwarp and peak-density parameters are tuned with IPO on
-  up to 5 QCs of one type per batch. IPO's score assumes every file is the
-  same sample, so sQC and ltQC are never mixed and study samples are never
-  used. A group with too few usable QCs gets fixed values previously tuned
-  for the same method. Each file is then obiwarp-aligned to one reference
-  QC separately. A file that triggers a known xcms obiwarp bug (#366, #242) is
-  excluded instead of failing the whole group. obiwarp's cut at scan-time
-  gaps is switched off: MRT files have a short lockmass gap every 30 s, the
-  first right after scan 1, so with xcms's default only each file's first
-  0.1 s was aligned.
+- **Alignment**: each file is obiwarp-aligned to one reference QC
+  separately, with fixed obiwarp settings (xcms defaults unless set per
+  method in `R/instrument_params.R`). obiwarp's cut at scan-time gaps is
+  switched off: MRT files have a short lockmass gap every 30 s, the first
+  right after scan 1, so with xcms's default only each file's first 0.1 s
+  was aligned. obiwarp isn't tuned, because IPO can only tune it through
+  older xcms code that always makes that cut. A file obiwarp can't align is
+  excluded, but if more than 5% of a group's files fail, the run stops: that
+  many points to a systematic problem, not bad files.
+- **Grouping**: peak-density `bw` and `binSize` are tuned with IPO on the
+  aligned QCs, up to 5 of one type per batch. IPO's score assumes every file
+  is the same sample, so sQC and ltQC are never mixed and study samples are
+  never used. A group with too few usable QCs gets fixed values previously
+  tuned for the same method.
 - **Blanks** go through alignment and gap filling but can't make a feature
   on their own: a feature must be present in ≥ 20% of the files of some
   non-blank sample type. Every feature still gets blank values for blank
@@ -244,8 +246,8 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 ## Maintenance scripts
 
 One-off diagnostics and migrations for output from older pipeline versions:
-`fix_sample_labels.R`, `relabel_feature_table.R`, `check_empty_spectra.R`,
-`check_file_health.R`, `check_scan_gaps.R` (scan-time gaps in the QCs that
+`fix_sample_labels.R`, `relabel_feature_table.R`, `check_file_health.R`,
+`check_scan_gaps.R` (scan-time gaps in the QCs that
 failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`). Usage is in
 each file's header.
 
