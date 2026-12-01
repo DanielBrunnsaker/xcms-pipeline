@@ -27,6 +27,6 @@ out_path <- file.path(folder, "metadata", "sample_sheet.xlsx")
 generate_sample_sheet(folder, out_path)
 
 message(
-  "\nNext step: open the sample sheet, review the parsed metadata, and fill ",
-  "in `sample_group` (and any `notes`) before running run_peak_picking.R."
+  "\nNext step: open the sample sheet, fill in `instrument` (e.g. MRT) and ",
+  "review the parsed metadata. `sample_group` and `notes` are optional."
 )
