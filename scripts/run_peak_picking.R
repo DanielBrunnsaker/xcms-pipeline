@@ -244,7 +244,7 @@ process_group <- function(group_name, group_sheet) {
   # Files that failed alignment were dropped; keep the sheet in sync.
   sheet <- sheet[aligned$kept_idx, , drop = FALSE]
 
-  feature_table <- build_feature_table(xdata, sheet$sample_label)
+  feature_table <- build_feature_table(xdata, sheet$sample_label, sheet$sample_type)
   save_peak_picking_outputs(xdata, feature_table, out_dir, sheet$sample_label)
 
   sample_qc <- build_sample_qc(injection, aligned$log, feature_table, sheet$filepath)

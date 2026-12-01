@@ -641,8 +641,9 @@ align_and_correspond <- function(xdata, sample_types, retgroup_params = NULL, in
 #'
 #' @param xdata Output of `align_and_correspond()`.
 #' @param sample_names Column name per file, in xdata order.
+#' @param sample_types `sample_type` per file, in xdata order.
 #' @return data.frame, one row per feature.
-build_feature_table <- function(xdata, sample_names) {
+build_feature_table <- function(xdata, sample_names, sample_types) {
   feature_defs <- as.data.frame(xcms::featureDefinitions(xdata))
   feature_defs$peakidx <- NULL
 
@@ -652,6 +653,12 @@ build_feature_table <- function(xdata, sample_names) {
   feature_values <- xcms::featureValues(xdata, value = "into")
   detected <- feature_detected_matrix(xdata)
   filled <- !is.na(feature_values) & !detected
+  # xcms counts, per sample type, the files with a detected peak in each
+  # feature, but blanks have no correspondence group (align_and_correspond()),
+  # so it gives them no column. Same count, for blanks:
+  if (any(sample_types == "Blank")) {
+    feature_defs$Blank <- rowSums(detected[, sample_types == "Blank", drop = FALSE])
+  }
   feature_defs$n_detected <- rowSums(detected)
   feature_defs$n_filled <- rowSums(filled)
 

@@ -244,3 +244,17 @@ test_that("build_sample_sheet orders by injection_order, not batch name as text"
   sheet <- build_sample_sheet(parsed)
   expect_equal(sheet$batch, c("B2W12", "B9W20", "B10W30"))
 })
+
+test_that("build_sample_sheet adds batch_plate: batch_plate, or batch when there's no plate", {
+  parsed <- data.frame(
+    filepath = c("a", "b", "c"), filename = c("a", "b", "c"),
+    needs_review = c(FALSE, FALSE, TRUE), parse_error = NA_character_, date = as.Date("2024-01-01"),
+    batch = c("B5W17", "B5W17", NA), plate = c("Plate2", NA, NA),
+    column = "RP", polarity = "POS", sample_name = c("s1", "s2", NA),
+    sample_type = "Sample", is_qc = FALSE, injection_order = 1:3,
+    injection_order_source = "acquisition_time", spectrum_mode = NA_character_,
+    stringsAsFactors = FALSE
+  )
+  sheet <- build_sample_sheet(parsed)
+  expect_equal(sheet$batch_plate, c("B5W17_Plate2", "B5W17", NA))
+})

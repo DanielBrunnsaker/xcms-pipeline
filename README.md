@@ -51,6 +51,10 @@ the filenames. **Open it and review it:**
   (`parse_error` says why) and start with `include = FALSE`. Fill them in by
   hand and set `include = TRUE`, or leave them excluded.
 - `include = FALSE` excludes any file without deleting the row.
+- `batch` is what every per-batch step uses. `batch_plate` (e.g.
+  `B5W17_Plate2`, or just the batch if there's no plate) isn't used by the
+  pipeline; it's for plate-level batch correction downstream. Fill both in
+  for `needs_review` rows.
 - `sample_label` becomes the feature table's column name. It's unique by
   construction, e.g. `B9W21-sQC03`.
 
@@ -226,7 +230,8 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 - **Blanks** go through alignment and gap filling but can't make a feature
   on their own: a feature must be present in ≥ 20% of the files of some
   non-blank sample type. Every feature still gets blank values for blank
-  filtering later.
+  filtering later, and a `Blank` column: the number of blank files with a
+  detected (not gap-filled) peak, like xcms's `Sample`/`sQC`/`ltQC` columns.
 
 ## Maintenance scripts
 

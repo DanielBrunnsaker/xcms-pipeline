@@ -64,7 +64,7 @@ message(sprintf(
   length(filepaths), group_name
 ))
 
-feature_table <- build_feature_table(xdata, sample_labels)
+feature_table <- build_feature_table(xdata, sample_labels, sheet$sample_type[matched_idx])
 
 # Back up the existing tables before overwriting.
 backup_file(file.path(out_dir, "feature_table.csv"))

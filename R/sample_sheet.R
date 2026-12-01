@@ -103,6 +103,8 @@ build_sample_sheet <- function(parsed) {
   parsed$sample_group <- NA_character_
   parsed$notes <- NA_character_
   parsed$include <- !parsed$needs_review
+  # Not used here; for downstream plate-level batch correction.
+  parsed$batch_plate <- ifelse(is.na(parsed$plate), parsed$batch, paste(parsed$batch, parsed$plate, sep = "_"))
 
   # injection_order is a study-wide chronological rank, so it alone orders
   # rows within a column/polarity group. Don't sort by batch name: as text,
@@ -111,7 +113,7 @@ build_sample_sheet <- function(parsed) {
 
   parsed[, c(
     "filepath", "filename", "needs_review", "parse_error", "date", "batch",
-    "plate", "column", "polarity", "sample_name",
+    "plate", "batch_plate", "column", "polarity", "sample_name",
     "sample_label", "sample_type", "is_qc", "injection_order",
     "injection_order_source", "spectrum_mode", "instrument", "sample_group",
     "notes", "include"
