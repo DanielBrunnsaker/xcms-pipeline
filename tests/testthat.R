@@ -1,6 +1,6 @@
-# Test runner for the pure/deterministic logic (filename parsing, sample
-# sheet handling, instrument param lookup, IPO subset selection). Doesn't
-# need Docker or Bioconductor -- just testthat:
+# Test runner for the pure logic (filename parsing, sample sheet, injection
+# and QC rules, file selection, caches, summaries). Doesn't need Docker or
+# Bioconductor -- just testthat:
 #   install.packages("testthat")
 #
 # Run from the repo root:

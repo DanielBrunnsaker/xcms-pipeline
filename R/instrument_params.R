@@ -1,31 +1,26 @@
-# Instrument/method-specific CentWave starting values and IPO2 search-space
-# bounds, keyed by instrument x column x polarity.
-# - Edit this file to add/tune entries; kept separate from R/peak_picking.R
-#   so instrument-specific numbers don't mix with pipeline logic.
-# - Falls back to default_ipo2_search_space() (below) for any combo not
-#   listed here — fill in SynaptXS (or other instruments) as you tune them.
+# CentWave starting values and IPO2 search bounds per instrument x column x
+# polarity. Edit here to add or tune instruments; unlisted combinations use
+# default_ipo2_search_space().
 #
 # Each entry:
-# - starting_values: ppm, peakwidth (c(min, max)), snthresh,
-#   prefilter (c(k, int)), mzdiff, noise — fixed (not optimized) settings.
-#   Used both to seed the IPO2 search (R/peak_picking.R) and, via the same
-#   lookup, as check_qc_quality()'s centWave params (R/qc_quality.R) --
-#   falls back to xcms::CentWaveParam()'s generic defaults there for any
-#   combo not listed here.
-# - bounds: min_peakwidth, max_peakwidth, mzdiff, ppm — each
-#   c(lower, upper), the IPO2 search-space range for that parameter.
+# - starting_values: ppm, peakwidth c(min, max), snthresh, prefilter
+#   c(k, int), mzdiff, noise. Seeds the IPO2 search and is used as-is by the
+#   QC check.
+# - bounds: c(lower, upper) for each searched parameter (min_peakwidth,
+#   max_peakwidth, mzdiff, ppm).
+# - alignment: fixed obiwarp and peak-density values, used only for a group
+#   with too few usable QCs to tune them (R/retgroup_optimization.R):
+#     obiwarp = list(binSize, response, gapInit, gapExtend)
+#     density = list(bw, binSize)
+#   Copy them from a good QC-tuned run's retgroup_params.rds of the same
+#   method (README, "What to modify"). NULL: such a group stops instead.
 
 INSTRUMENT_PARAMS <- list(
   MRT = list(
     RP = list(
-      # starting_values below are the rounded mean of 3 real IPO2 runs on
-      # MRT/RP/POS (batches B5W17, B6W18, B7W19) -- ppm 5.49->5, peakwidth
-      # (2.62,27.74)->(3,28), mzdiff 0.00238->0.002; snthresh/prefilter/
-      # noise came back identical across all 3 (fixed, not searched) so
-      # kept as-is. max_peakwidth swung a lot across those 3 batches
-      # (15.8-36.4) -- revisit the mean once more batches are in. NEG
-      # borrows POS's numbers as a preliminary stand-in (same instrument/
-      # column, not yet independently verified).
+      # Rounded mean of 3 IPO2 runs on MRT/RP/POS (batches B5W17, B6W18,
+      # B7W19). max_peakwidth varied a lot (15.8-36.4); revisit with more
+      # batches. NEG reuses the POS values until tuned on its own.
       POS = list(
         starting_values = list(
           ppm = 5, peakwidth = c(3, 28), snthresh = 10,
@@ -34,7 +29,8 @@ INSTRUMENT_PARAMS <- list(
         bounds = list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
-        )
+        ),
+        alignment = NULL # TODO: from a QC-tuned MRT/RP/POS run
       ),
       NEG = list(
         starting_values = list(
@@ -44,7 +40,8 @@ INSTRUMENT_PARAMS <- list(
         bounds = list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
-        )
+        ),
+        alignment = NULL # TODO: from a QC-tuned MRT/RP/NEG run
       )
     ),
     HILIC = list(
@@ -54,11 +51,11 @@ INSTRUMENT_PARAMS <- list(
       ),
       bounds = list(
         min_peakwidth = c(0.5, 4), max_peakwidth = c(5, 45),
-        # mzdiff lower bound widened slightly below the -0.001 starting
-        # value -- IPO2::optimXCMS() requires the start to sit strictly
-        # inside its bounds (start > lower), not just within them.
+        # IPO2::optimXCMS() needs the start strictly inside the bounds, so
+        # the lower bound sits just below the -0.001 start.
         mzdiff = c(-0.0015, 0.01), ppm = c(5, 18)
-      )
+      ),
+      alignment = NULL # TODO: from a QC-tuned MRT/HILIC run
     )
   ),
   SynaptXS = list(
@@ -73,8 +70,7 @@ INSTRUMENT_PARAMS <- list(
   )
 )
 
-#' Get the `instrument` value for a group (NA if the column is missing or
-#' unfilled, so callers fall back to generic behavior instead of erroring).
+#' The group's `instrument` value, or NA if missing or unfilled.
 #'
 #' @param sheet Sample sheet rows for a group.
 group_instrument <- function(sheet) {
@@ -85,23 +81,17 @@ group_instrument <- function(sheet) {
   if (length(values) == 0) NA_character_ else values[1]
 }
 
-#' Look up instrument/method-specific centWave config for an
-#' instrument x column x polarity combo. Matching is case-insensitive
-#' (e.g. "mrt" matches "MRT").
-#' - Falls through to a column-level entry (no polarity split) if no
-#'   polarity-specific one exists (matches how HILIC is set up for MRT).
-#' - Returns NULL if nothing is configured (or `instrument` is NA) —
-#'   caller falls back to generic behavior.
-#' - Warns (rather than silently falling back) if `instrument` or `column`
-#'   was actually supplied but doesn't match anything known — likely a
-#'   typo, not an intentional gap. Does *not* warn when the structure
-#'   matches but the specific entry is deliberately `NULL` (e.g. the
-#'   `SynaptXS` placeholders) — that's an expected, not-yet-tuned combo.
+#' Look up the config for an instrument x column x polarity combination
+#' (case-insensitive). A column-level entry (like MRT/HILIC) applies to
+#' both polarities.
+#' - Returns NULL if nothing is configured; the caller uses generic defaults.
+#' - Warns on an unknown instrument, column or polarity (likely a typo), but
+#'   not on an entry deliberately left NULL (not yet tuned).
 #'
 #' @param instrument Instrument name (e.g. "MRT"), or NA.
 #' @param column Chromatography column (e.g. "RP", "HILIC").
-#' @param polarity Polarity ("POS" or "NEG").
-#' @return A list (starting_values, bounds), or NULL.
+#' @param polarity "POS" or "NEG".
+#' @return list(starting_values, bounds), or NULL.
 get_instrument_params <- function(instrument, column, polarity) {
   if (is.na(instrument)) {
     return(NULL)
@@ -132,8 +122,7 @@ get_instrument_params <- function(instrument, column, polarity) {
     return(column_entry)
   }
 
-  # Polarity-specific entry, e.g. MRT/RP/POS. May legitimately be NULL
-  # (not yet configured) — that's not a mismatch, so no warning here.
+  # Polarity-specific entry, e.g. MRT/RP/POS (may be NULL: not yet tuned).
   polarity_match <- names(column_entry)[toupper(names(column_entry)) == toupper(polarity)]
   if (length(polarity_match) > 0) {
     return(column_entry[[polarity_match[1]]])
@@ -146,13 +135,10 @@ get_instrument_params <- function(instrument, column, polarity) {
   NULL
 }
 
-#' Flatten a CentWaveParam into a single-row data.frame -- the inverse of
-#' `build_centwave_param()`, used for human-readable summaries of which
-#' parameters were actually used where (e.g. one row per batch, see
-#' scripts/run_peak_picking.R's "batch" scope).
+#' Flatten a CentWaveParam into a one-row data.frame, for readable summaries
+#' (e.g. batch_centwave_params.csv).
 #'
 #' @param centwave_param An xcms::CentWaveParam.
-#' @return A one-row data.frame.
 centwave_param_to_row <- function(centwave_param) {
   data.frame(
     ppm = centwave_param@ppm,
@@ -167,13 +153,10 @@ centwave_param_to_row <- function(centwave_param) {
   )
 }
 
-#' Build a starting-point CentWaveParam from an instrument config's
-#' starting_values. Fields not covered by starting_values (mzCenterFun,
-#' integrate, fitgauss, verboseColumns, roiList, firstBaselineCheck,
-#' roiScales) use xcms::CentWaveParam()'s own defaults.
+#' Build a CentWaveParam from a config's `starting_values`; other fields keep
+#' xcms defaults.
 #'
-#' @param starting_values `starting_values` list from an INSTRUMENT_PARAMS
-#'   entry (or a generic fallback for unconfigured instruments).
+#' @param starting_values `starting_values` list from an INSTRUMENT_PARAMS entry.
 build_centwave_param <- function(starting_values) {
   sv <- starting_values
   xcms::CentWaveParam(
@@ -186,18 +169,25 @@ build_centwave_param <- function(starting_values) {
   )
 }
 
-#' Convert an instrument config entry (as returned by
-#' `get_instrument_params()`) into the shape `IPO2::optimXCMS()` expects:
-#' a starting-point CentWaveParam plus which fields to search over and
-#' their bounds.
+#' Alignment/correspondence parameters from an `alignment` entry (see file
+#' header), in the shape `run_retgroup_optimization()` returns. Also builds
+#' the IPO-tuned result, so tuned and fixed values are used the same way.
 #'
-#' Bounds field names (`min_peakwidth`, `max_peakwidth`, `mzdiff`, `ppm`)
-#' already match `optimXCMS()`'s `optimVars` naming directly, so this is a
-#' near 1:1 translation of R/instrument_params.R's existing bounds shape.
+#' @param alignment list(obiwarp = list(binSize, response, gapInit,
+#'   gapExtend), density = list(bw, binSize)).
+#' @return list(obiwarp = ObiwarpParam, density_bounds = list(bw, binSize)).
+build_alignment_params <- function(alignment) {
+  list(
+    obiwarp = do.call(xcms::ObiwarpParam, alignment$obiwarp),
+    density_bounds = alignment$density[c("bw", "binSize")]
+  )
+}
+
+#' Convert a config entry into the inputs `IPO2::optimXCMS()` expects. The
+#' bounds names already match its `optimVars` names.
 #'
-#' @param instrument_config One entry from `INSTRUMENT_PARAMS` (via
-#'   `get_instrument_params()`).
-#' @return A list(cwParam, optimVars, lower, upper).
+#' @param instrument_config Entry from `get_instrument_params()`.
+#' @return list(cwParam, optimVars, lower, upper).
 build_ipo2_search_space <- function(instrument_config) {
   b <- instrument_config$bounds
 
@@ -209,10 +199,8 @@ build_ipo2_search_space <- function(instrument_config) {
   )
 }
 
-#' Generic fallback search space for column x polarity groups with no
-#' instrument-specific config — IPO2 (Carl Brunius's) has no built-in
-#' "suggest defaults" the way the earlier IPO2 (wmoldham's) did, so this
-#' mirrors that package's suggested starting ranges by hand.
+#' Generic search space for unconfigured combinations (the starting ranges
+#' wmoldham/IPO2 suggests; CarlBrunius/IPO2 has no built-in defaults).
 default_ipo2_search_space <- function() {
   build_ipo2_search_space(list(
     starting_values = list(
@@ -221,8 +209,7 @@ default_ipo2_search_space <- function() {
     ),
     bounds = list(
       min_peakwidth = c(12, 28), max_peakwidth = c(35, 65),
-      # Lower bound widened slightly below the -0.001 starting value -- see
-      # the same note on the MRT/HILIC entry above.
+      # Start must be strictly inside the bounds (see MRT/HILIC).
       mzdiff = c(-0.0015, 0.01), ppm = c(17, 32)
     )
   ))

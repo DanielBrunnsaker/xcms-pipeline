@@ -69,9 +69,9 @@ test_that("select_retgroup_qc_idx falls back to ltQC automatically when sQC is i
   expect_equal(result$idx, c(2, 3))
 })
 
-test_that("select_retgroup_qc_idx errors when neither type has enough", {
-  types <- c("sQC", "ltQC", "Sample")
-  expect_error(select_retgroup_qc_idx(types, min_qc = 2), "Not enough non-flagged QC files")
+test_that("select_retgroup_qc_idx returns NULL rather than tuning on study samples", {
+  types <- c("sQC", "ltQC", "Sample", "Sample", "Sample", "Blank")
+  expect_null(select_retgroup_qc_idx(types, min_qc = 2))
 })
 
 test_that("select_retgroup_qc_idx excludes qc_flagged rows before counting", {
@@ -98,12 +98,11 @@ test_that("select_retgroup_qc_idx forced qc_type is case-insensitive", {
   expect_true(result$forced)
 })
 
-test_that("select_retgroup_qc_idx errors if the forced qc_type doesn't have enough files", {
+test_that("select_retgroup_qc_idx falls back to the automatic pick if the forced qc_type is short", {
   types <- c("sQC", "sQC", "sQC", "ltQC")
-  expect_error(
-    select_retgroup_qc_idx(types, qc_type = "ltQC", min_qc = 2),
-    "qc_type forced to ltQC, but only 1"
-  )
+  result <- select_retgroup_qc_idx(types, qc_type = "ltQC", min_qc = 2)
+  expect_equal(result$type, "sQC")
+  expect_false(result$forced)
 })
 
 test_that("select_retgroup_qc_idx errors on an unrecognized forced qc_type", {
@@ -148,4 +147,21 @@ test_that("select_retgroup_qc_idx subsampling ignores rows excluded by qc_flagge
   # should pick the first and last of that subset, not raw positions 1/2.
   result <- select_retgroup_qc_idx(types, batches, order, qc_flagged = flagged, min_qc = 2, n_per_batch = 2)
   expect_equal(result$idx, c(1, 4))
+})
+
+test_that("retgroup_center_in_subset picks the subset file nearest the group median", {
+  injection_order <- c(1, 10, 20, 30, 40, 50, 100)
+  # Group median is 30; subset holds indices 1, 3, 5, 7 (orders 1, 20, 40, 100).
+  expect_equal(retgroup_center_in_subset(c(1, 3, 5, 7), injection_order), 2)
+  expect_equal(retgroup_center_in_subset(c(1, 3, 5), NULL), 2)
+})
+
+test_that("peak_fingerprint changes when peaks change and has one row per sample", {
+  cp <- cbind(mz = c(100, 200, 300), rt = c(10, 20, 30), into = c(1, 2, 3), maxo = 1, sample = c(1, 1, 2))
+  fp <- peak_fingerprint(cp)
+  expect_equal(nrow(fp), 2)
+  expect_equal(unname(fp[, "n"]), c(2, 1))
+  cp2 <- cp
+  cp2[1, "into"] <- 1.5
+  expect_false(identical(fp, peak_fingerprint(cp2)))
 })

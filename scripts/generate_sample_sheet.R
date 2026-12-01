@@ -1,17 +1,11 @@
-# Standalone helper: generate a sample sheet from raw mzML filenames.
-#
-# This is not a pipeline stage — it's an optional convenience for deriving a
-# starting sample sheet when you don't already have one. The sheet always
-# needs manual curation afterwards regardless of how it was produced.
+# Generate a starting sample sheet from mzML filenames. Review it by hand
+# before running the pipeline.
 #
 # Usage:
 #   Rscript scripts/generate_sample_sheet.R <folder>
 #
-# <folder> is any folder containing your .mzML files (flat or nested, both
-# fine — batch is parsed from the filename, not from folder structure). It
-# does not need to live inside this repo. Writes the sheet to
-# <folder>/metadata/sample_sheet.xlsx. Review and edit that file (fill in
-# `sample_group`, add `notes`) before running run_peak_picking.R.
+# <folder> holds the .mzML files (subfolders are fine). Writes
+# <folder>/metadata/sample_sheet.xlsx.
 
 source("R/acquisition_time.R")
 source("R/spectrum_mode.R")

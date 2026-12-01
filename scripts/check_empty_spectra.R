@@ -1,25 +1,13 @@
-# Ad-hoc diagnostic: scan one or every picked_peaks.rds under a directory
-# for completely empty spectra (zero data points -- not "few peaks", a scan
-# with nothing in it at all). This is the actual trigger for a known,
-# unfixed xcms bug in profMat()'s .insertColumn() helper (used by
-# adjustRtime(ObiwarpParam())): a trailing empty spectrum can make it
-# compute a column-insert position past the matrix's current width,
-# crashing with "Error in x[, pos[i]:ncol(x)]: subscript out of bounds"
-# (see github.com/sneumann/xcms/issues/366, still unfixed on master as of
-# this writing). Aggregate stats like raw peak count or RT range -- what
-# scripts/check_file_health.R checks -- won't catch this: a file can look
-# completely normal overall and still have one bad scan buried in it.
+# Diagnostic: find completely empty spectra in cached picked_peaks.rds
+# files. A trailing empty spectrum crashes obiwarp alignment with "subscript
+# out of bounds" (xcms issue #366). read_raw_data() now filters empty
+# spectra, so this only matters for caches picked before that.
 #
 # Usage:
 #   Rscript scripts/check_empty_spectra.R <path>
 #
-# <path> is either:
-#   - a single picked_peaks.rds file -- prints full per-spectrum detail, or
-#   - a directory -- recursively finds every picked_peaks.rds under it
-#     (works for both batch scope, output/<group>/<batch>/picked_peaks.rds,
-#     and global scope, output/<group>/picked_peaks.rds) and prints one
-#     summary line per batch/group plus a final list of which ones need
-#     their cache invalidated and re-picked.
+# <path>: one picked_peaks.rds (per-spectrum detail), or a directory (one
+# summary line per cache found under it, plus which need re-picking).
 #
 # Examples:
 #   Rscript scripts/check_empty_spectra.R /data/output/RP_NEG/B18W40/picked_peaks.rds
@@ -58,10 +46,7 @@ check_cache <- function(cache_path) {
   empty_files <- file_idx[empty_idx]
   total_spectra_per_file <- tabulate(file_idx, nbins = n_files)
 
-  # Ordinal position of each empty spectrum WITHIN its own file's spectrum
-  # sequence -- the bug's classic trigger is a TRAILING empty spectrum (at
-  # or near the end of a file's own run), so this is the most useful single
-  # number for eyeballing whether that's what's going on.
+  # Position within its own file: the crash trigger is a trailing one.
   ordinal_in_file <- vapply(seq_along(empty_idx), function(k) {
     f <- empty_files[k]
     match(empty_idx[k], which(file_idx == f))
@@ -87,13 +72,7 @@ if (dir.exists(target)) {
     length(cache_paths), target, default_worker_count()
   ))
 
-  # Each check re-reads that batch's raw files from disk (peaksCount() on an
-  # on-disk-backed XCMSnExp isn't free -- the cached .rds only holds
-  # metadata/picked peaks, not spectrum data), so this is genuinely
-  # I/O-heavy across potentially thousands of files -- parallelized across
-  # batches the same way the rest of the pipeline parallelizes raw reads.
-  # bp_workers()'s SnowParam has progressbar = TRUE, so this alone gives a
-  # live progress bar without any extra code.
+  # Each check re-reads raw files from disk, so run them in parallel.
   check_one <- function(cache_path) {
     label <- basename(dirname(cache_path)) # batch scope: <batch>; global scope: <group>
     detail <- tryCatch(check_cache(cache_path), error = function(e) conditionMessage(e))

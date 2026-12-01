@@ -1,34 +1,15 @@
-# Install project dependencies for the Docker image. Tries the exact
-# versions pinned in renv.lock first; Bioconductor's devel repo doesn't
-# retain old package builds the way CRAN archives releases, and it churns
-# fast, so a specific devel-era version can become unavailable within days
-# of being pinned.
+# Installs the packages pinned in renv.lock into the Docker image.
 #
-# The original lockfile's package list is read ONCE, right at the start,
-# before anything below can touch it. Every check against "what should be
-# installed" uses that captured list, never a re-read of renv.lock —
-# renv::snapshot() rewrites the lockfile to match whatever's *currently*
-# installed, so re-reading after a snapshot would silently agree with
-# reality instead of catching what's still missing (this already happened
-# once: writexl went missing from a build, an intermediate snapshot() quietly
-# dropped it from the lockfile, and a later audit against that same
-# already-rewritten file saw nothing wrong).
+# If renv::restore() fails (typically a pinned Bioconductor version that is
+# no longer served): install the core Bioconductor packages, and IPO2 from
+# gitlab.com/CarlBrunius/IPO2, at whatever version is available; retry
+# restore(), since one failure can abort before later packages; then install
+# anything from the lockfile that is still missing. Actual versions are
+# recorded in each run's run_info file.
 #
-# When restore() fails (e.g. an unavailable devel-era version):
-# 1. Patch the specific packages known to hit this (Bioconductor core +
-#    IPO2, from gitlab.com/CarlBrunius/IPO2, + IPO, the legacy Bioconductor
-#    package used for retention-time/correspondence optimization -- a
-#    separately-named package from IPO2, installs side by side) with
-#    whatever devel currently serves.
-# 2. Retry restore() — a single failed attempt can abort before reaching
-#    later-queued packages, silently leaving them uninstalled without
-#    naming them in the error.
-# 3. Audit the captured original package list against what's actually
-#    installed and install anything still missing, regardless of why it
-#    was skipped — a final safety net so a partial restore() never
-#    silently ships short.
-# Snapshots exactly once, at the very end, once everything is confirmed
-# installed.
+# The package list is read once, first: renv::snapshot() rewrites renv.lock
+# to match what is installed, so a later re-read would hide a missing
+# package (this once silently dropped writexl).
 
 original_locked_pkgs <- names(renv::lockfile_read("renv.lock")$Packages)
 
@@ -60,24 +41,20 @@ if (!restore_ok) {
   }
 
   if ("IPO2" %in% original_locked_pkgs && !"IPO2" %in% rownames(installed.packages())) {
-    # gitlab.com/CarlBrunius/IPO2 -- the package the reference pipeline
-    # (MetaboComp/xcms_pipeline) itself depends on for optimXCMS(). Its
-    # DESCRIPTION doesn't declare nloptr despite calling nloptr::nloptr()
-    # internally, so install it explicitly too.
+    # IPO2 calls nloptr::nloptr() without declaring it.
     renv::install("nloptr")
     renv::install("gitlab::CarlBrunius/IPO2")
   }
 
-  # Pick up anything else restore() hadn't reached before aborting.
   try_restore()
 }
 
-# Final audit against the ORIGINAL package list captured above.
+# Final check against the original package list.
 missing_pkgs <- setdiff(original_locked_pkgs, rownames(installed.packages()))
 if (length(missing_pkgs) > 0) {
   message(sprintf("Still missing after restore/fallback: %s", paste(missing_pkgs, collapse = ", ")))
   renv::install(missing_pkgs)
 }
 
-# Snapshot exactly once, now that everything should actually be installed.
+# Snapshot once, at the end, so the image's lockfile matches its library.
 renv::snapshot(prompt = FALSE)

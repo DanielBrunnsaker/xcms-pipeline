@@ -5,9 +5,9 @@ README.md for that).
 
 ## Tests
 
-Unit tests cover the pure/deterministic logic (filename parsing, sample sheet
-handling, instrument param lookup, IPO subset selection) — not the parts that
-need real mzML files or a live Bioconductor run. No Docker required, just
+Unit tests cover the pure logic (filename parsing, sample sheet validation,
+the failed-injection and QC rules, file selection, caches, the per-sample
+summary) — not the parts that need real mzML files or a live Bioconductor run. No Docker required, just
 `testthat`:
 ```
 install.packages("testthat")   # one-time

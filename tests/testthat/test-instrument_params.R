@@ -67,3 +67,28 @@ test_that("build_ipo2_search_space translates bounds into optimVars/lower/upper"
     c(25, 0.01)
   )
 })
+
+test_that("build_alignment_params gives the shape run_retgroup_optimization() returns", {
+  skip_if_not_installed("xcms")
+  params <- build_alignment_params(list(
+    obiwarp = list(binSize = 0.8, response = 1, gapInit = 0.3, gapExtend = 2.4),
+    density = list(bw = 3.5, binSize = 0.01)
+  ))
+  expect_s4_class(params$obiwarp, "ObiwarpParam")
+  expect_equal(params$obiwarp@binSize, 0.8)
+  expect_equal(params$obiwarp@gapExtend, 2.4)
+  expect_equal(params$density_bounds, list(bw = 3.5, binSize = 0.01))
+})
+
+test_that("every configured alignment entry has the expected fields", {
+  entries <- list()
+  collect <- function(x) {
+    if (!is.list(x)) return()
+    if ("starting_values" %in% names(x)) entries[[length(entries) + 1]] <<- x else lapply(x, collect)
+  }
+  collect(INSTRUMENT_PARAMS)
+  for (entry in Filter(function(e) !is.null(e$alignment), entries)) {
+    expect_setequal(names(entry$alignment$obiwarp), c("binSize", "response", "gapInit", "gapExtend"))
+    expect_setequal(names(entry$alignment$density), c("bw", "binSize"))
+  }
+})

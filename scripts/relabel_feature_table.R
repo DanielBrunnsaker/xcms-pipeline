@@ -1,22 +1,10 @@
-# Regenerate feature_table.csv/peak_table.csv for a group whose alignment
-# already completed successfully -- its peaks/xdata.rds is still valid,
-# correctly-aligned/corresponded/gap-filled data; only the sample_label
-# values baked into its column headers were wrong (see
-# disambiguate_sample_names()'s fix in R/sample_sheet.R -- the old logic
-# never batch-qualified sample_label, so the same QC name repeating once
-# per batch collided as an ambiguous/duplicate column header).
-#
-# Reloads the saved xdata.rds AS-IS and matches its files back to the
-# CURRENT sample sheet by filepath (run scripts/fix_sample_labels.R first
-# so that sheet's sample_label values are actually correct) -- never
-# re-runs alignment/groupChromPeaks/fillChromPeaks, just rebuilds the two
-# output tables from data that was already correct.
+# One-off migration: rebuild a finished group's feature and peak tables with
+# the current sheet's sample_label values (run fix_sample_labels.R first).
+# Reuses the saved peaks/xdata.rds; nothing is realigned or regrouped.
 #
 # Usage:
 #   Rscript scripts/relabel_feature_table.R <folder> <group_name>
 #
-# <folder>: same one passed to run_peak_picking.R (must contain
-#   metadata/sample_sheet.xlsx and output/<group_name>/peaks/xdata.rds).
 # <group_name>: e.g. RP_NEG.
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -44,7 +32,7 @@ if (!file.exists(xdata_path)) {
   ), call. = FALSE)
 }
 
-sheet <- as.data.frame(readxl::read_excel(sheet_path))
+sheet <- read_sample_sheet(sheet_path)
 validate_sample_sheet(sheet)
 
 message(sprintf("Loading %s ...", xdata_path))
@@ -78,10 +66,7 @@ message(sprintf(
 
 feature_table <- build_feature_table(xdata, sample_labels)
 
-# Back up whatever's already there before overwriting -- this group's
-# existing output is otherwise fine, so an overwrite mistake here should
-# be trivially reversible, same convention as backup_file()'s other
-# callers.
+# Back up the existing tables before overwriting.
 backup_file(file.path(out_dir, "feature_table.csv"))
 backup_file(file.path(out_dir, "peaks", "peak_table.csv"))
 

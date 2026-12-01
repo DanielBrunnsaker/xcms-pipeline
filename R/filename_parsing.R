@@ -1,17 +1,11 @@
 # Parsing of mzML filenames:
 #   DATE_BATCH_COLUMN_POLARITY_SAMPLENAME_INJORDER[.raw].mzML
-# Notes:
-# - ".raw" before the extension is optional (present on some exports, not others)
-# - sample-name may be a real sample ID, a QC type (sQC/ltQC), or a blank (SolvBlank)
-# - "Plate<N>" may appear appended to batch, or prepended to sample-name
-# - a literal "Plate_" marker is stripped before parsing (see SUPERFLUOUS_FILENAME_MARKERS)
-# - batch and sample-name can have extra "_"-delimited junk appended (e.g.
-#   "B12W24_240610_plates_N29-32", "SolvBlank-P2-02_ExtraInjection") --
-#   confirmed ignorable, so only the first "_"-segment of each is kept (see
-#   first_underscore_segment()). Column/polarity/injection_order stay
-#   single-token: POS|NEG anchors the match, so batch/sample-name's greedy
-#   capture backtracks to the correct split regardless of how much extra
-#   junk they carry.
+# - Sample name is a sample ID, a QC (sQC/ltQC) or a blank (SolvBlank).
+# - "Plate<N>" may be appended to the batch or prepended to the sample name;
+#   a literal "Plate_" marker is stripped first.
+# - Batch and sample name may carry extra "_" segments (e.g.
+#   "B12W24_240610_plates_N29-32"); only the first segment is kept. POS|NEG
+#   anchors the match, so the split is still unambiguous.
 
 MZML_FILENAME_PATTERN <- paste0(
   "^(\\d{4}-\\d{2}-\\d{2})_",  # date
@@ -23,20 +17,17 @@ MZML_FILENAME_PATTERN <- paste0(
   "(?:\\.raw)?\\.mzml$"        # ".raw" before the extension is optional
 )
 
-#' Keep only the first "_"-delimited segment of a field -- batch and
-#' sample-name can carry extra, confirmed-ignorable descriptive text after
-#' the real value (see MZML_FILENAME_PATTERN's header note).
+#' Keep only the first "_"-delimited segment of a field (drops the extra
+#' text described in the header).
 first_underscore_segment <- function(field) {
   strsplit(field, "_", fixed = TRUE)[[1]][1]
 }
 
-# TODO: revisit — assumed to carry no information (e.g. whether the ID
-# after it, like "N10", ever matters), not a confirmed-safe assumption.
+# TODO: assumed to carry no information (e.g. whether an ID after it, like
+# "N10", ever matters). Not verified.
 SUPERFLUOUS_FILENAME_MARKERS <- c("Plate_")
 
-# Non-sample-name prefixes, matched case-insensitively against the start of
-# the sample name (allows trailing chars, e.g. a replicate number). Extend
-# as new QC/blank types show up.
+# Sample-name prefixes (case-insensitive) that mark QCs and blanks.
 SAMPLE_TYPE_PREFIXES <- c(
   "sQC" = "sQC",
   "ltQC" = "ltQC",
@@ -57,11 +48,9 @@ classify_sample_type <- function(sample_name) {
 
 PLATE_TOKEN_PATTERN <- "^Plate(\\d+)$"
 
-#' Extract a "Plate<N>" token from a hyphen-delimited field (batch or
-#' sample-name), if present.
+#' Pull a "Plate<N>" token out of a hyphen-delimited field, if present.
 #'
-#' @param field Character scalar already split out of the filename.
-#' @return list(value = field with token removed, plate = "Plate<N>" or NA).
+#' @return list(value = field without the token, plate = "Plate<N>" or NA).
 extract_plate <- function(field) {
   parts <- strsplit(field, "-", fixed = TRUE)[[1]]
   matches <- regmatches(parts, regexec(PLATE_TOKEN_PATTERN, parts, ignore.case = TRUE))
@@ -113,14 +102,12 @@ parse_mzml_filename <- function(filename) {
   batch <- batch_extract$value
   sample_name <- sample_extract$value
   sample_type <- classify_sample_type(sample_name)
-  batch_plate <- if (is.na(plate)) batch else paste(batch, plate, sep = "_")
 
   data.frame(
     filename = filename,
     date = as.Date(m[2]),
     batch = batch,
     plate = plate,
-    batch_plate = batch_plate,
     column = m[4],
     polarity = toupper(m[5]),
     sample_name = sample_name,
@@ -133,24 +120,14 @@ parse_mzml_filename <- function(filename) {
   )
 }
 
-#' Build a placeholder row for a file whose name didn't match
-#' MZML_FILENAME_PATTERN at all -- real-world filenames from an active lab
-#' process will keep producing one-off variants no regex can fully
-#' anticipate (extra "_rerun"/"_EXTRA" suffixes, a missing injection order,
-#' ...). Rather than aborting the whole sheet generation on one bad
-#' filename, this keeps the file in the sheet with just its name, flagged
-#' via `needs_review`/`parse_error` for manual completion, matching this
-#' file's stated philosophy: fail loudly, don't silently mis-parse -- but
-#' "loudly" now means "visible in the sheet", not "the whole run aborts".
+#' Placeholder row for a filename that doesn't match the pattern: kept in
+#' the sheet with `needs_review = TRUE` for manual completion instead of
+#' aborting sheet generation. Only the leading date is parsed; everything
+#' else is left blank rather than guessed.
 #'
-#' The leading date is still attempted (its format is unambiguous and every
-#' variant seen so far keeps it well-formed) -- everything else is left
-#' blank rather than guessed.
-#'
-#' @param filename Character scalar, just the basename.
+#' @param filename Basename.
 #' @param error_message What parse_mzml_filename() failed with.
-#' @return A one-row data frame with the same columns as
-#'   parse_mzml_filename()'s success case.
+#' @return A one-row data frame, same columns as parse_mzml_filename().
 build_unparsed_row <- function(filename, error_message) {
   date_match <- regmatches(filename, regexpr("^\\d{4}-\\d{2}-\\d{2}", filename))
   date <- if (length(date_match) > 0) as.Date(date_match) else as.Date(NA)
@@ -160,7 +137,6 @@ build_unparsed_row <- function(filename, error_message) {
     date = date,
     batch = NA_character_,
     plate = NA_character_,
-    batch_plate = NA_character_,
     column = NA_character_,
     polarity = NA_character_,
     sample_name = NA_character_,
@@ -175,20 +151,13 @@ build_unparsed_row <- function(filename, error_message) {
 
 #' Recursively scan a directory for .mzML files and parse each filename.
 #'
-#' - A file whose name doesn't match the expected pattern doesn't abort the
-#'   whole scan -- it's kept in the result via `build_unparsed_row()`
-#'   (filename only, everything else blank, `needs_review = TRUE`) so one
-#'   bad filename doesn't block sheet generation for every other file.
-#'   `build_sample_sheet()` defaults `include` to FALSE for these.
-#' - injection_order prefers each file's mzML acquisition timestamp (true
-#'   run order) over the filename-encoded number; if even one file's
-#'   timestamp is unreadable, the whole batch falls back to the
-#'   filename-encoded number instead of mixing two ordering sources.
+#' - Unparseable filenames are kept via `build_unparsed_row()`.
+#' - injection_order is the rank of each file's mzML acquisition time. If
+#'   any timestamp is unreadable, all files fall back to
+#'   `filename_injection_rank()` rather than mixing the two sources.
 #'
-#' @param raw_dir Path to the project's raw data directory (may contain
-#'   per-batch subfolders).
-#' @return A data frame with one row per file, including a `filepath` column
-#'   with the full path to each file.
+#' @param raw_dir Raw data directory (may contain subfolders).
+#' @return One row per file, including its full `filepath`.
 scan_mzml_files <- function(raw_dir) {
   filepaths <- list.files(
     raw_dir,
@@ -255,8 +224,36 @@ scan_mzml_files <- function(raw_dir) {
       "Acquisition time unavailable for one or more files; ",
       "falling back to filename-derived injection order for all files."
     )
+    result$injection_order <- filename_injection_rank(result)
     result$injection_order_source <- "filename"
   }
 
   result
+}
+
+#' Study-wide injection rank from filename numbers, used when acquisition
+#' timestamps aren't available.
+#'
+#' The filename number restarts in each batch, so it can't be used as-is.
+#' Batches are ordered by their earliest date (then name), and files within
+#' a batch by date, then filename number.
+#'
+#' @param parsed Data frame from `scan_mzml_files()` (`batch`, `date`,
+#'   filename `injection_order`).
+#' @return Integer rank; NA for unparsed files.
+filename_injection_rank <- function(parsed) {
+  usable <- !is.na(parsed$batch) & !is.na(parsed$injection_order)
+  rank_out <- rep(NA_integer_, nrow(parsed))
+  if (!any(usable)) {
+    return(rank_out)
+  }
+
+  p <- parsed[usable, , drop = FALSE]
+  date_num <- as.numeric(p$date)
+  batch_start <- ave(date_num, p$batch, FUN = function(d) {
+    if (all(is.na(d))) NA_real_ else min(d, na.rm = TRUE)
+  })
+  ord <- order(batch_start, p$batch, date_num, p$injection_order, na.last = TRUE)
+  rank_out[which(usable)[ord]] <- seq_along(ord)
+  rank_out
 }

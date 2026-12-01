@@ -32,7 +32,6 @@ test_that("parse_mzml_filename parses a well-formed filename", {
   expect_true(result$is_qc)
   expect_equal(result$injection_order, 36L)
   expect_true(is.na(result$plate))
-  expect_equal(result$batch_plate, "B5W17")
 })
 
 test_that("parse_mzml_filename accepts an optional .raw before the extension", {
@@ -45,7 +44,6 @@ test_that("parse_mzml_filename picks up a Plate token from the sample-name field
   result <- parse_mzml_filename("2024-04-27_B5W17_RP_POS_Plate2-sQC01_036.mzML")
   expect_equal(result$sample_name, "sQC01")
   expect_equal(result$plate, "Plate2")
-  expect_equal(result$batch_plate, "B5W17_Plate2")
 })
 
 test_that("parse_mzml_filename strips a superfluous 'Plate_' marker before parsing", {
@@ -131,4 +129,23 @@ test_that("a successfully parsed row has needs_review = FALSE and parse_error = 
   result <- parse_mzml_filename("2024-04-27_B5W17_RP_POS_sQC01_036.mzML")
   expect_false(result$needs_review)
   expect_true(is.na(result$parse_error))
+})
+
+test_that("filename_injection_rank makes a global order from per-batch numbers", {
+  parsed <- data.frame(
+    batch = c("B2", "B2", "B1", "B1", NA),
+    date = as.Date(c("2024-02-01", "2024-02-01", "2024-01-01", "2024-01-02", NA)),
+    injection_order = c(2L, 1L, 300L, 1L, NA),
+    stringsAsFactors = FALSE
+  )
+  # B1 starts first; within it the next-day file comes after day 1's #300.
+  expect_equal(filename_injection_rank(parsed), c(4L, 3L, 1L, 2L, NA))
+})
+
+test_that("filename_injection_rank orders batches sharing a start date by name", {
+  parsed <- data.frame(
+    batch = c("B2", "B1"), date = as.Date("2024-01-01"), injection_order = c(1L, 1L),
+    stringsAsFactors = FALSE
+  )
+  expect_equal(filename_injection_rank(parsed), c(2L, 1L))
 })

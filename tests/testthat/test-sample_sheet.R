@@ -102,7 +102,7 @@ test_that("build_sample_sheet defaults include to FALSE for needs_review rows, T
   parsed <- data.frame(
     filepath = c("f1.mzML", "f2.mzML"), filename = c("f1.mzML", "f2.mzML"),
     date = as.Date(c("2024-01-01", "2024-01-02")),
-    batch = c("B1", NA), plate = NA_character_, batch_plate = c("B1", NA),
+    batch = c("B1", NA), plate = NA_character_,
     column = c("RP", NA), polarity = c("POS", NA),
     sample_name = c("s1", NA), sample_type = c("Sample", NA),
     is_qc = c(FALSE, NA), injection_order = c(1L, NA),
@@ -126,14 +126,10 @@ test_that("validate_sample_sheet errors on wrong column types", {
   on.exit(unlink(f))
 
   base <- data.frame(
-    filepath = f, column = "RP", polarity = "POS", sample_name = "s1",
-    sample_label = "s1", sample_type = "Sample", is_qc = FALSE,
+    filepath = f, batch = "B1", column = "RP", polarity = "POS", sample_name = "s1",
+    sample_label = "s1", sample_type = "Sample",
     injection_order = 1, stringsAsFactors = FALSE
   )
-
-  bad_is_qc <- base
-  bad_is_qc$is_qc <- "FALSE"
-  expect_error(validate_sample_sheet(bad_is_qc), "is_qc.*must be logical")
 
   bad_injection_order <- base
   bad_injection_order$injection_order <- "1"
@@ -142,11 +138,11 @@ test_that("validate_sample_sheet errors on wrong column types", {
 
 test_that("validate_sample_sheet errors when a referenced file doesn't exist", {
   sheet <- data.frame(
-    filepath = "/no/such/file.mzML", column = "RP", polarity = "POS",
+    filepath = "/no/such/file.mzML", batch = "B1", column = "RP", polarity = "POS",
     sample_name = "s1", sample_label = "s1", sample_type = "Sample",
-    is_qc = FALSE, injection_order = 1, stringsAsFactors = FALSE
+    injection_order = 1, stringsAsFactors = FALSE
   )
-  expect_error(validate_sample_sheet(sheet), "don't exist on disk")
+  expect_error(validate_sample_sheet(sheet), "doesn.t exist on disk")
 })
 
 test_that("validate_sample_sheet passes for a well-formed sheet", {
@@ -155,11 +151,31 @@ test_that("validate_sample_sheet passes for a well-formed sheet", {
   on.exit(unlink(f))
 
   sheet <- data.frame(
-    filepath = f, column = "RP", polarity = "POS", sample_name = "s1",
-    sample_label = "s1", sample_type = "Sample", is_qc = FALSE,
+    filepath = f, batch = "B1", column = "RP", polarity = "POS", sample_name = "s1",
+    sample_label = "s1", sample_type = "Sample",
     injection_order = 1, stringsAsFactors = FALSE
   )
   expect_true(validate_sample_sheet(sheet))
+})
+
+test_that("validate_sample_sheet checks included rows only: blanks, sample_type, missing files", {
+  f <- tempfile(fileext = ".mzML")
+  file.create(f)
+  on.exit(unlink(f))
+  sheet <- data.frame(
+    filepath = c(f, "/deleted.mzML"), batch = c("B1", NA), column = "RP", polarity = "POS",
+    sample_name = "s1", sample_label = c("s1", "s2"), sample_type = c("Sample", "QC"),
+    injection_order = 1:2, include = c(TRUE, FALSE), stringsAsFactors = FALSE
+  )
+  # The bad row is excluded: blank batch, unknown type and missing file are all fine.
+  expect_true(validate_sample_sheet(sheet))
+
+  sheet$include <- TRUE
+  expect_error(validate_sample_sheet(sheet), "blank required field")
+  sheet$batch <- "B1"
+  expect_error(validate_sample_sheet(sheet), "sample_type other than")
+  sheet$sample_type <- "Sample"
+  expect_error(validate_sample_sheet(sheet), "doesn't exist on disk")
 })
 
 test_that("validate_sample_sheet errors on a duplicate sample_label within one column/polarity group", {
@@ -168,8 +184,8 @@ test_that("validate_sample_sheet errors on a duplicate sample_label within one c
   on.exit(unlink(fs))
 
   sheet <- data.frame(
-    filepath = fs, column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
-    sample_label = c("dup", "dup"), sample_type = "Sample", is_qc = FALSE,
+    filepath = fs, batch = "B1", column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
+    sample_label = c("dup", "dup"), sample_type = "Sample",
     injection_order = c(1, 2), stringsAsFactors = FALSE
   )
   expect_error(validate_sample_sheet(sheet), "duplicate sample_label")
@@ -181,8 +197,8 @@ test_that("validate_sample_sheet allows the same sample_label in different colum
   on.exit(unlink(fs))
 
   sheet <- data.frame(
-    filepath = fs, column = "RP", polarity = c("POS", "NEG"), sample_name = c("s1", "s1"),
-    sample_label = c("same", "same"), sample_type = "Sample", is_qc = FALSE,
+    filepath = fs, batch = "B1", column = "RP", polarity = c("POS", "NEG"), sample_name = c("s1", "s1"),
+    sample_label = c("same", "same"), sample_type = "Sample",
     injection_order = c(1, 2), stringsAsFactors = FALSE
   )
   expect_true(validate_sample_sheet(sheet))
@@ -194,9 +210,37 @@ test_that("validate_sample_sheet ignores duplicate sample_label among excluded r
   on.exit(unlink(fs))
 
   sheet <- data.frame(
-    filepath = fs, column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
-    sample_label = c("dup", "dup"), sample_type = "Sample", is_qc = FALSE,
+    filepath = fs, batch = "B1", column = "RP", polarity = "POS", sample_name = c("s1", "s2"),
+    sample_label = c("dup", "dup"), sample_type = "Sample",
     injection_order = c(1, 2), include = c(TRUE, FALSE), stringsAsFactors = FALSE
   )
   expect_true(validate_sample_sheet(sheet))
+})
+
+test_that("read_sample_sheet keeps text that only appears after row 1000", {
+  skip_if_not_installed("openxlsx")
+  path <- tempfile(fileext = ".xlsx")
+  df <- data.frame(
+    filepath = sprintf("/data/f%04d.mzML", 1:1500),
+    plate = c(rep(NA, 1200), rep("Plate2", 300)),
+    stringsAsFactors = FALSE
+  )
+  openxlsx::write.xlsx(df, path)
+  back <- read_sample_sheet(path)
+  expect_type(back$plate, "character")
+  expect_equal(sum(back$plate == "Plate2", na.rm = TRUE), 300)
+})
+
+test_that("build_sample_sheet orders by injection_order, not batch name as text", {
+  parsed <- data.frame(
+    filepath = c("a", "b", "c"), filename = c("a", "b", "c"),
+    needs_review = FALSE, parse_error = NA_character_, date = as.Date("2024-01-01"),
+    batch = c("B10W30", "B2W12", "B9W20"), plate = NA_character_,
+    column = "RP", polarity = "POS", sample_name = c("s1", "s2", "s3"),
+    sample_type = "Sample", is_qc = FALSE, injection_order = c(3L, 1L, 2L),
+    injection_order_source = "acquisition_time", spectrum_mode = NA_character_,
+    stringsAsFactors = FALSE
+  )
+  sheet <- build_sample_sheet(parsed)
+  expect_equal(sheet$batch, c("B2W12", "B9W20", "B10W30"))
 })

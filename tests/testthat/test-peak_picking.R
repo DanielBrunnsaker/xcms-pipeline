@@ -27,15 +27,13 @@ test_that("select_ipo_subset falls through to ltQC when sQC is insufficient", {
   expect_true(all(grepl("^lt", result)))
 })
 
-test_that("select_ipo_subset falls through to regular samples as a last resort", {
+test_that("select_ipo_subset returns NULL rather than tuning on study samples", {
   sheet <- rbind(
     make_sheet(1, "sQC", filepath = "qc1"),
     make_sheet(1, "ltQC", filepath = "lt1"),
     make_sheet(4, "Sample", filepath = paste0("s", 1:4), injection_order = 1:4)
   )
-  result <- select_ipo_subset(sheet, n = 4, min_qc = 2)
-  expect_true(all(grepl("^s", result)))
-  expect_length(result, 4)
+  expect_null(select_ipo_subset(sheet, n = 4, min_qc = 2))
 })
 
 test_that("select_ipo_subset excludes qc_flagged rows before counting toward min_qc", {
@@ -90,42 +88,11 @@ test_that("select_ipo_subset prefers a uniform spectrum mode when one has enough
   expect_equal(sort(result), c("f1", "f2", "f3", "f4"))
 })
 
-test_that("select_ipo_subset errors when nothing usable is available", {
-  sheet <- make_sheet(2, "Blank", filepath = c("b1", "b2"))
-  expect_error(select_ipo_subset(sheet, n = 4, min_qc = 2), "No usable files for IPO optimization")
-})
-
-test_that("qc_tier_available is TRUE when sQC alone has enough", {
-  sheet <- make_sheet(2, "sQC")
-  expect_true(qc_tier_available(sheet, min_qc = 2))
-})
-
-test_that("qc_tier_available is TRUE when only ltQC has enough", {
-  sheet <- rbind(
-    make_sheet(1, "sQC", filepath = "qc1"),
-    make_sheet(2, "ltQC", filepath = paste0("lt", 1:2))
-  )
-  expect_true(qc_tier_available(sheet, min_qc = 2))
-})
-
-test_that("qc_tier_available is FALSE when neither QC tier has enough", {
-  sheet <- rbind(
-    make_sheet(1, "sQC", filepath = "qc1"),
-    make_sheet(1, "ltQC", filepath = "lt1"),
-    make_sheet(5, "Sample", filepath = paste0("s", 1:5), injection_order = 1:5)
-  )
-  expect_false(qc_tier_available(sheet, min_qc = 2))
-})
-
-test_that("qc_tier_available excludes qc_flagged rows before counting", {
-  sheet <- make_sheet(2, "sQC", qc_flagged = c(FALSE, TRUE))
-  expect_false(qc_tier_available(sheet, min_qc = 2))
-})
-
-test_that("qc_tier_available treats a missing qc_flagged column as nothing flagged", {
+test_that("select_ipo_subset ignores flagged QCs and a missing qc_flagged column", {
+  expect_null(select_ipo_subset(make_sheet(2, "sQC", qc_flagged = c(FALSE, TRUE)), n = 4, min_qc = 2))
   sheet <- make_sheet(2, "sQC")
   sheet$qc_flagged <- NULL
-  expect_true(qc_tier_available(sheet, min_qc = 2))
+  expect_length(select_ipo_subset(sheet, n = 4, min_qc = 2), 2)
 })
 
 test_that("pick_peaks_cached calls pick_fn and writes a cache on a miss", {
@@ -282,10 +249,60 @@ test_that("select_center_sample treats a missing qc_flagged as nothing flagged",
   expect_true(result$idx %in% c(1, 2))
 })
 
-test_that("align_and_correspond errors on an invalid center_sample_mode", {
-  skip_if_not_installed("xcms")
-  expect_error(
-    align_and_correspond(NULL, character(0), center_sample_mode = "bogus"),
-    'center_sample_mode must be "qc" or "middle"'
+test_that("keyed cache: reuses on matching key, recomputes on changed key", {
+  dir <- tempfile()
+  value_path <- file.path(dir, "v.rds")
+  key_path <- file.path(dir, "v_key.rds")
+  write_keyed_cache("value1", value_path, key_path, list(files = c("a", "b")))
+
+  expect_equal(read_keyed_cache(value_path, key_path, list(files = c("a", "b")), "x"), "value1")
+  expect_null(read_keyed_cache(value_path, key_path, list(files = c("a", "c")), "x"))
+  expect_equal(readRDS(value_path), "value1")
+})
+
+test_that("keyed cache: a legacy value with no key file is still reused", {
+  dir <- tempfile()
+  dir.create(dir)
+  value_path <- file.path(dir, "v.rds")
+  saveRDS("legacy", value_path)
+  expect_message(
+    expect_equal(read_keyed_cache(value_path, file.path(dir, "k.rds"), list(1), "x"), "legacy"),
+    "before cache keys existed"
   )
+})
+
+test_that("keyed cache: missing files return NULL", {
+  dir <- tempfile()
+  expect_null(read_keyed_cache(file.path(dir, "v.rds"), file.path(dir, "k.rds"), list(1), "x"))
+})
+
+test_that("flag_alignment_shifts flags only a shift far beyond its batch", {
+  log <- data.frame(
+    file = sprintf("f%d", 1:9),
+    status = c("reference", rep("aligned", 7), "excluded"),
+    max_shift_s = c(0, 10, 12, 11, 9, 13, 10, 80, NA),
+    stringsAsFactors = FALSE
+  )
+  out <- flag_alignment_shifts(log)
+  expect_equal(which(out$shift_flagged), 8)
+  expect_false(out$shift_flagged[1]) # reference
+  expect_false(out$shift_flagged[9]) # excluded
+})
+
+test_that("flag_alignment_shifts uses each batch's own reference", {
+  log <- data.frame(
+    status = "aligned",
+    max_shift_s = c(5, 6, 5, 6, 50, 60, 55, 58),
+    stringsAsFactors = FALSE
+  )
+  # B2 shifts are 10x B1's but consistent within B2: nothing flagged.
+  out <- flag_alignment_shifts(log, batches = rep(c("B1", "B2"), each = 4))
+  expect_false(any(out$shift_flagged))
+})
+
+test_that("flag_alignment_shifts leaves tiny batches unevaluated", {
+  log <- data.frame(status = "aligned", max_shift_s = c(1, 100), stringsAsFactors = FALSE)
+  out <- flag_alignment_shifts(log)
+  expect_true(all(is.na(out$shift_reference_s)))
+  expect_false(any(out$shift_flagged))
 })

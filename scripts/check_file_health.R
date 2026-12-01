@@ -1,8 +1,6 @@
-# Ad-hoc diagnostic: inspect one file's raw peak count and retention-time
-# range from an already-cached picked_peaks.rds, to check whether it's a
-# degenerate/near-empty injection (few peaks, abnormal RT range) -- the
-# kind of file that can crash adjustRtime()'s obiwarp step (profile-matrix
-# column-range slicing assumes every file has a normal, overlapping range).
+# Diagnostic: show one file's peak count, spectrum count and retention-time
+# range from a cached picked_peaks.rds, next to its batch, to spot a
+# near-empty or abnormal injection.
 #
 # Usage:
 #   Rscript scripts/check_file_health.R <path-to-picked_peaks.rds> <filename-pattern>

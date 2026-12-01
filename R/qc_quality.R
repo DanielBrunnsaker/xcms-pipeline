@@ -1,109 +1,61 @@
-# Detecting likely-faulty QC injections (missed injections, empty vials,
-# degraded samples) via a quick default-parameters peak-picking pass, so they
-# never get picked as the "representative" QC for IPO2 optimization.
+# QC injection check, run before IPO so a failed QC is never used to tune
+# parameters.
 
-#' Compute the value below which a point counts as a low outlier: a simple
-#' fraction of the median.
-#' - Only penalizes lower-than-expected values (a high value never gets
-#'   flagged) — matches the actual failure signature of a missed injection.
-#' - Deliberately simple, always non-negative/plottable, unlike a MAD-based
-#'   z-score (which can go negative for skewed data and end up off-chart).
+#' Secondary QC check: flag files whose aligned feature count is below
+#' `fraction` x the median of their sample type (sQC and ltQC are different
+#' matrices), over the whole group or within their batch when the batch has
+#' at least `min_batch` counted files of that type. NA counts are ignored.
 #'
-#' @param x Numeric vector.
-#' @param min_fraction_of_median Values below this fraction of the median
-#'   are flagged (e.g. 0.5 flags anything less than half the median).
-#' @return The numeric threshold below which a value is flagged.
-low_outlier_threshold <- function(x, min_fraction_of_median = 0.5) {
-  min_fraction_of_median * median(x)
-}
+#' @param counts Aligned feature count per file (NA = not aligned).
+#' @param sample_types,batches Per file.
+#' @return list(flagged = logical per file, thresholds = group-level
+#'   threshold per sample type).
+flag_low_feature_counts <- function(counts, sample_types, batches, fraction = 0.3, min_batch = 2) {
+  counted <- which(!is.na(counts))
+  low_threshold <- function(idx) fraction * stats::median(counts[idx])
 
-#' Compute a low-outlier threshold separately for each sample_type present,
-#' from only the "usable" subset of rows (e.g. files that actually got
-#' peak-picked) -- sQC and ltQC are different matrices that can have
-#' systematically different baselines for either metric (e.g. ltQC often
-#' more concentrated than sQC, which would otherwise inflate a raw-peak-
-#' count/TIC-style threshold), so pooling them into one threshold would
-#' misjudge whichever type sits off that shared median. See
-#' `check_qc_quality()`'s docstring for the full reasoning.
-#'
-#' @param x Numeric vector (e.g. raw_peak_count or aligned_feature_count).
-#' @param sample_types Character vector, same length as `x`.
-#' @param usable_idx Integer indices into `x`/`sample_types` to compute
-#'   from (e.g. files that got peak-picked).
-#' @param min_fraction_of_median Passed to `low_outlier_threshold()`.
-#' @return Named numeric vector, one entry per unique value in
-#'   `sample_types`, NA for any type with zero usable rows.
-compute_type_thresholds <- function(x, sample_types, usable_idx, min_fraction_of_median = 0.5) {
-  types_present <- unique(sample_types)
-  thresholds <- stats::setNames(rep(NA_real_, length(types_present)), types_present)
-
-  for (type in types_present) {
-    type_idx <- usable_idx[sample_types[usable_idx] == type]
-    if (length(type_idx) > 0) {
-      thresholds[[type]] <- low_outlier_threshold(x[type_idx], min_fraction_of_median)
+  thresholds <- vapply(split(counted, sample_types[counted]), low_threshold, numeric(1))
+  flagged <- !is.na(counts) & counts < unname(thresholds[sample_types])
+  for (idx in split(counted, paste(batches, sample_types)[counted])) {
+    if (length(idx) >= min_batch) {
+      flagged[idx] <- flagged[idx] | counts[idx] < low_threshold(idx)
     }
   }
-
-  thresholds
+  list(flagged = flagged, thresholds = thresholds)
 }
 
-#' Check QC injection quality via raw and aligned peak counts (default
-#' centWave params -- just needs to separate "clearly fine" from "clearly
-#' broken"). Flags a file if either metric falls well below its peers -- the
-#' signature of a missed injection, empty vial, or degraded run.
+#' Flag faulty QC injections in one group. Peaks are picked with the
+#' instrument's starting centWave params, without gap filling.
 #'
-#' - Raw peak count (per file, straight from `findChromPeaks()`, before any
-#'   alignment) is the primary signal. TIC (a straight sum of intensity)
-#'   isn't used at all -- it scales ~linearly with concentration, so two
-#'   perfectly healthy QC types (or even two healthy injections of the same
-#'   type) can differ a lot in TIC alone (e.g. ltQC often more concentrated
-#'   than sQC). Peak count is far less sensitive to that: a real compound
-#'   above the detection floor gets counted whether the sample is somewhat
-#'   more or less concentrated, and only drops once concentration falls far
-#'   enough to push peaks below that floor -- a better match for "did this
-#'   injection clearly fail" than "is the signal magnitude a bit different."
-#' - Aligned feature count (per file, after `adjustRtime()`/
-#'   `groupChromPeaks()`) is a secondary, much more lenient check
-#'   (`aligned_min_fraction_of_median`, far lower than
-#'   `min_fraction_of_median`): a QC whose peaks don't correspond well with
-#'   its peers is a poor anchor for downstream normalization/batch
-#'   correction even when the raw injection itself was fine, so it's still
-#'   worth flagging -- just not conflated with "this injection failed."
-#' - Groups by `sample_type` for correspondence (`groupChromPeaks()`) AND
-#'   for both metrics' outlier thresholds: sQC files are judged against
-#'   other sQC, ltQC against other ltQC, never pooled together.
-#' - Skips `fillChromPeaks()` -- gap-filling would paper over the weak
-#'   signal this check exists to catch.
+#' - Primary: the failed-injection rule (R/injection_check.R). A spread of
+#'   study samples (`reference_sheet`) is picked too, so a batch where every
+#'   QC failed is still caught against its samples.
+#' - Secondary, more lenient: aligned feature count, per sample_type against
+#'   the group and batch median. A QC whose peaks don't match its peers is a
+#'   poor anchor for later correction. A QC obiwarp can't align is flagged.
 #'
-#' @param qc_sheet Sample sheet rows for all QC (sQC/ltQC) files in a group.
-#' @param min_fraction_of_median Threshold for the primary raw-peak-count
-#'   check (e.g. 0.5 flags anything under half its type's median).
-#' @param aligned_min_fraction_of_median Threshold for the secondary,
-#'   much-more-lenient aligned-feature-count check.
-#' @param min_batch_qc Minimum QC files (of the same sample_type) for a
-#'   batch to get its own local threshold (below this, relies on the
-#'   global check alone).
-#' @return A data.frame with one row per file: filepath, sample_label,
-#'   batch, sample_type, injection_order, raw_peak_count,
-#'   aligned_feature_count, flagged_global, flagged_batch, flagged, reason.
-#'   `raw_peak_count_threshold`/`feature_threshold` attributes carry the
-#'   actual thresholds used, as named vectors keyed by sample_type (so
-#'   reporting doesn't need to recompute them).
-check_qc_quality <- function(qc_sheet, min_fraction_of_median = 0.5,
+#' @param qc_sheet Sample sheet rows for the QCs to check.
+#' @param reference_sheet Study samples used only as reference; NULL = none.
+#' @param threshold Failed-injection threshold (fraction of batch reference).
+#' @param aligned_min_fraction_of_median Threshold for the feature-count check.
+#' @param min_batch_qc Minimum QCs of a type for a per-batch feature threshold.
+#' @return data.frame, one row per QC, with peak_ratio, aligned_feature_count,
+#'   peak_flagged, feature_flagged, flagged, reason. Attributes `threshold`,
+#'   `feature_threshold`, `injection_check` (full result incl. reference rows).
+check_qc_quality <- function(qc_sheet, reference_sheet = NULL, threshold = INJECTION_THRESHOLD,
                               aligned_min_fraction_of_median = 0.3, min_batch_qc = 2) {
-  message(sprintf("Reading %d QC file(s) for quality check...", nrow(qc_sheet)))
-  raw_data <- read_raw_data(qc_sheet$filepath, get_spectrum_modes(qc_sheet))
+  n_qc <- nrow(qc_sheet)
+  check_sheet <- if (is.null(reference_sheet)) qc_sheet else rbind(qc_sheet, reference_sheet)
+  message(sprintf(
+    "Reading %d QC file(s) + %d reference sample(s) for quality check...",
+    n_qc, nrow(check_sheet) - n_qc
+  ))
+  raw_data <- read_raw_data(check_sheet$filepath, get_spectrum_modes(check_sheet))
 
-  # Looked up once, up front -- used for the centWave params below.
   instrument <- group_instrument(qc_sheet)
   instrument_config <- get_instrument_params(instrument, qc_sheet$column[1], qc_sheet$polarity[1])
-  has_instrument_config <- !is.null(instrument_config)
-
-  # xcms::CentWaveParam()'s bare defaults (ppm=25 among others) are generic
-  # library defaults, not tuned to any real instrument -- reuse the same
-  # instrument-characterized starting_values used to seed the IPO2 search
-  # instead, when available.
-  centwave_param <- if (has_instrument_config) {
+  # Instrument starting values when configured, else xcms defaults.
+  centwave_param <- if (!is.null(instrument_config)) {
     message("Using instrument-specific centWave params for quality check.")
     build_centwave_param(instrument_config$starting_values)
   } else {
@@ -111,178 +63,112 @@ check_qc_quality <- function(qc_sheet, min_fraction_of_median = 0.5,
   }
 
   message("Running findChromPeaks() for quality check...")
-  xdata <- with_bp_workers(xcms::findChromPeaks, raw_data, param = centwave_param)
+  xdata <- xcms::findChromPeaks(raw_data, param = centwave_param, BPPARAM = bp_workers())
 
-  n_files <- nrow(qc_sheet)
-  raw_peak_count <- tabulate(xcms::chromPeaks(xdata)[, "sample"], nbins = n_files)
-  no_peaks <- raw_peak_count == 0
-  good_idx <- which(!no_peaks)
+  peak_count <- tabulate(xcms::chromPeaks(xdata)[, "sample"], nbins = nrow(check_sheet))
+  injection <- check_injections(check_sheet, peak_count, threshold = threshold)
+  qc_rows <- seq_len(n_qc)
+  raw_peak_count <- peak_count[qc_rows]
+  # Zero peaks always fails (and would crash obiwarp), even without a reference.
+  peak_flagged <- injection$status[qc_rows] == "failed" | raw_peak_count == 0
 
-  if (any(no_peaks)) {
-    message(sprintf(
-      "%d file(s) had zero chromatographic peaks under default params -- excluding from alignment, auto-flagging as likely failed injections:\n  %s",
-      sum(no_peaks), paste(qc_sheet$sample_label[no_peaks], collapse = "\n  ")
-    ))
-  }
+  # Secondary check: align and group the QCs that passed, count features.
+  aligned_feature_count <- rep(NA_real_, n_qc)
+  alignment_failed <- rep(FALSE, n_qc)
+  alignment_reason <- rep(NA_character_, n_qc)
+  align_idx <- which(!peak_flagged)
+  if (length(align_idx) >= 2) {
+    xdata_qc <- xcms::filterFile(xdata, file = align_idx)
+    sheet_qc <- qc_sheet[align_idx, , drop = FALSE]
 
-  # A file with zero detected peaks has no computable m/z profile range,
-  # which crashes adjustRtime()'s obiwarp alignment outright ("'from' must
-  # be a finite number") rather than just aligning poorly. Excluded before
-  # alignment/correspondence so one dead file doesn't take down the whole
-  # group's QC check -- it's already caught by the raw-peak-count check
-  # above regardless.
-  aligned_feature_count <- rep(NA_real_, n_files)
-  if (length(good_idx) >= 2) {
-    xdata_good <- if (any(no_peaks)) xcms::filterFile(xdata, file = good_idx) else xdata
-    qc_sheet_good <- qc_sheet[good_idx, , drop = FALSE]
+    obiwarp_param <- xcms::ObiwarpParam()
+    obiwarp_param@centerSample <- center_sample_index(sheet_qc$sample_type, sheet_qc$injection_order)
 
-    message("Running adjustRtime()...")
-    xdata_good <- with_bp_workers(xcms::adjustRtime, xdata_good, param = xcms::ObiwarpParam())
-
-    xdata_good <- with_bp_workers(
-      xcms::groupChromPeaks, xdata_good, param = xcms::PeakDensityParam(sampleGroups = qc_sheet_good$sample_type)
+    message("Aligning QC files (per file, against the median-time QC)...")
+    align_result <- tryCatch(
+      robust_adjust_rtime(xdata_qc, obiwarp_param, n_workers = 4),
+      error = function(e) {
+        message(sprintf(
+          "QC alignment failed for every file (%s) -- aligned-feature-count check unavailable for this group.",
+          conditionMessage(e)
+        ))
+        NULL
+      }
     )
 
-    feature_vals <- xcms::featureValues(xdata_good, value = "into")
-    aligned_feature_count[good_idx] <- colSums(!is.na(feature_vals))
-  } else {
-    message("Fewer than 2 files with any peaks -- skipping alignment, aligned-feature-count check unavailable.")
-  }
+    if (!is.null(align_result)) {
+      excluded <- align_result$log$status == "excluded"
+      alignment_failed[align_idx[excluded]] <- TRUE
+      alignment_reason[align_idx[excluded]] <- align_result$log$reason[excluded]
 
-  # Thresholds computed separately per sample_type -- sQC and ltQC can have
-  # systematically different baselines (different matrices), so pooling
-  # them would judge one type against a threshold that's really typical of
-  # the other. Restricted to files that actually got peak-picked -- the
-  # auto-flagged zero-peak files would otherwise drag down the median for
-  # everyone else being compared against it.
-  sample_types <- qc_sheet$sample_type
-  types_present <- unique(sample_types)
-
-  raw_peak_count_threshold <- compute_type_thresholds(raw_peak_count, sample_types, good_idx, min_fraction_of_median)
-  feature_threshold <- compute_type_thresholds(
-    aligned_feature_count, sample_types, good_idx, aligned_min_fraction_of_median
-  )
-
-  raw_flag_global <- raw_peak_count < raw_peak_count_threshold[sample_types]
-  feature_flag_global <- aligned_feature_count < feature_threshold[sample_types]
-  # NA only when a type had zero peak-picked files -- every row of that
-  # type is, by construction, a no_peaks row, so the next two lines already
-  # force it TRUE regardless; this is just a safety net against NA leaking
-  # into `flagged` below.
-  raw_flag_global[is.na(raw_flag_global)] <- FALSE
-  feature_flag_global[is.na(feature_flag_global)] <- FALSE
-  raw_flag_global[no_peaks] <- TRUE
-  feature_flag_global[no_peaks] <- TRUE
-
-  # Per-batch check: a batch could drift as a whole relative to the rest of
-  # the group, in which case a file can look "normal" globally while still
-  # being an outlier within its own batch (or vice versa) — flag on either.
-  # Local threshold computed within the same (batch, sample_type) pair, for
-  # the same reason the global one is split by type above. Skipped for
-  # batch/type pairs with too few QC files for a reliable local threshold.
-  batches <- qc_sheet$batch
-  raw_flag_batch <- rep(FALSE, length(raw_peak_count))
-  feature_flag_batch <- rep(FALSE, length(aligned_feature_count))
-
-  for (b in unique(batches)) {
-    for (type in types_present) {
-      idx <- which(batches == b & sample_types == type & !no_peaks)
-      if (length(idx) < min_batch_qc) next
-
-      batch_raw_threshold <- low_outlier_threshold(raw_peak_count[idx], min_fraction_of_median)
-      batch_feature_threshold <- low_outlier_threshold(aligned_feature_count[idx], aligned_min_fraction_of_median)
-
-      raw_flag_batch[idx] <- raw_peak_count[idx] < batch_raw_threshold
-      feature_flag_batch[idx] <- aligned_feature_count[idx] < batch_feature_threshold
+      aligned_idx <- align_idx[align_result$kept_idx]
+      xdata_aligned <- xcms::groupChromPeaks(
+        align_result$xdata,
+        param = xcms::PeakDensityParam(sampleGroups = qc_sheet$sample_type[aligned_idx])
+      )
+      feature_vals <- xcms::featureValues(xdata_aligned, value = "into")
+      aligned_feature_count[aligned_idx] <- colSums(!is.na(feature_vals))
     }
+  } else {
+    message("Fewer than 2 QC files passed the peak-count check -- aligned-feature-count check unavailable.")
   }
 
-  raw_flag <- raw_flag_global | raw_flag_batch
-  feature_flag <- feature_flag_global | feature_flag_batch
-
-  scope_label <- function(flag_global, flag_batch) {
-    ifelse(
-      flag_global & flag_batch, "global+batch",
-      ifelse(flag_global, "global", ifelse(flag_batch, "batch", NA_character_))
-    )
-  }
-  raw_reason <- ifelse(raw_flag, sprintf("low raw peak count (%s)", scope_label(raw_flag_global, raw_flag_batch)), NA)
-  feature_reason <- ifelse(
-    feature_flag,
-    sprintf("low aligned feature count (%s)", scope_label(feature_flag_global, feature_flag_batch)),
-    NA
+  sample_types <- qc_sheet$sample_type
+  batches <- qc_sheet$batch
+  feature_check <- flag_low_feature_counts(
+    aligned_feature_count, sample_types, batches, aligned_min_fraction_of_median, min_batch_qc
   )
-  reason <- mapply(function(a, b) {
-    parts <- c(a, b)[!is.na(c(a, b))]
-    if (length(parts) == 0) NA_character_ else paste(parts, collapse = " and ")
-  }, raw_reason, feature_reason)
-  reason[no_peaks] <- "no chromatographic peaks detected (likely failed injection or empty vial)"
+  feature_flag <- feature_check$flagged | alignment_failed
+
+  reason <- rep(NA_character_, n_qc)
+  reason[feature_flag] <- "low aligned feature count"
+  reason[alignment_failed] <- sprintf("obiwarp alignment failed: %s", alignment_reason[alignment_failed])
+  reason[peak_flagged] <- ifelse(
+    raw_peak_count[peak_flagged] == 0,
+    "no chromatographic peaks detected (failed injection)",
+    injection$reason[qc_rows][peak_flagged]
+  )
 
   result <- data.frame(
     filepath = qc_sheet$filepath,
     sample_label = qc_sheet$sample_label,
-    batch = qc_sheet$batch,
-    sample_type = qc_sheet$sample_type,
+    batch = batches,
+    sample_type = sample_types,
     injection_order = qc_sheet$injection_order,
     raw_peak_count = raw_peak_count,
+    batch_reference = injection$batch_reference[qc_rows],
+    peak_ratio = injection$ratio[qc_rows],
     aligned_feature_count = aligned_feature_count,
-    flagged_global = raw_flag_global | feature_flag_global,
-    flagged_batch = raw_flag_batch | feature_flag_batch,
-    flagged = raw_flag | feature_flag,
+    peak_flagged = peak_flagged,
+    feature_flagged = feature_flag,
+    flagged = peak_flagged | feature_flag,
     reason = reason,
     stringsAsFactors = FALSE
   )
-  attr(result, "raw_peak_count_threshold") <- raw_peak_count_threshold
-  attr(result, "feature_threshold") <- feature_threshold
+  attr(result, "threshold") <- threshold
+  attr(result, "feature_threshold") <- feature_check$thresholds
+  attr(result, "injection_check") <- injection
   result
 }
 
-#' Convert a base color + alpha into an explicit "rgba(r,g,b,a)" string —
-#' safer than relying on 8-digit hex alpha support across plotly renderers.
+#' Color + alpha as an "rgba(r,g,b,a)" string (plotly-safe).
 to_rgba <- function(color, alpha) {
   rgb <- grDevices::col2rgb(color)
   sprintf("rgba(%d,%d,%d,%.2f)", rgb[1], rgb[2], rgb[3], alpha)
 }
 
-#' Interactive plotly bar chart of one QC quality metric.
-#' - X-axis is `injection_order` (see `scan_mzml_files()`) -- a global,
-#'   chronological rank across the whole dataset, preferring true mzML
-#'   acquisition timestamps over the filename-encoded number when every
-#'   file's timestamp is readable. Unlike batch+sample_label, this is
-#'   guaranteed unique on its own: a batch commonly splits into 2+ runlist
-#'   halves, so the same QC name (e.g. "ltQC01") can legitimately repeat
-#'   within one batch without a plate token to disambiguate it, which
-#'   otherwise both misrepresents run order and can crash plot_ly() outright
-#'   (duplicate factor levels).
-#' - Colored by batch (fixed HCL hue order). One real trace with precomputed
-#'   per-bar colors -- one trace per batch is a known plotly footgun that
-#'   mis-aligns/stacks bars. Invisible per-batch "legend only" traces supply
-#'   the clickable legend instead.
-#' - Flagged = faded (reduced alpha), passed = opaque.
-#' - Hover shows sample/batch/type/injection order/value/status/reason.
-#' - Threshold drawn as one labeled line per sample_type (global scope
-#'   only; per-batch scope shown in hover `reason` instead) -- thresholds
-#'   are computed separately per type (see `check_qc_quality()`), so a
-#'   single shared line would misrepresent whichever type it wasn't
-#'   computed from.
+#' Plotly bar chart of one QC metric against injection order, colored by
+#' batch, flagged files faded, one threshold line per named threshold.
 #'
-#' @param values Numeric vector to plot (e.g. raw_peak_count or
-#'   aligned_feature_count).
-#' @param flagged Logical vector, same length/order as `values`.
-#' @param batches Character vector of batch labels, same length/order.
-#' @param reasons Character vector (or NA), same length/order — why a file
-#'   was flagged, if it was.
-#' @param sample_types Character vector (e.g. "sQC"/"ltQC"), same
-#'   length/order as `values`.
-#' @param thresholds Named numeric vector of thresholds to draw as
-#'   horizontal lines, one per `sample_type` value present (see
-#'   `check_qc_quality()`'s `raw_peak_count_threshold`/`feature_threshold`
-#'   attributes).
-#' @param labels Character vector of bar labels (e.g. sample_label).
-#' @param injection_order Numeric vector, same length/order as `values` —
-#'   the x-axis position (see above).
-#' @param title Plot title.
-#' @param ylab Y-axis label.
+#' - X is `injection_order`, which is unique; QC names can repeat within a
+#'   batch and would collide as categories.
+#' - One trace with per-bar colors (one trace per batch misaligns bars);
+#'   invisible per-batch traces provide the legend.
+#'
+#' @param values,flagged,batches,reasons,sample_types,labels,injection_order
+#'   Per-file vectors, same order.
+#' @param thresholds Named thresholds to draw as horizontal lines.
+#' @param title,ylab Plot title and y-axis label.
 #' @return A plotly htmlwidget.
 plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thresholds,
                             labels, injection_order, title, ylab) {
@@ -300,12 +186,7 @@ plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thre
     labels, batches, sample_types, injection_order, ylab, values, status
   )
 
-  # plot_ly()'s bar trace silently drops any point whose y is NA ("Ignoring
-  # N observations") rather than drawing a zero-height bar -- e.g. the
-  # aligned-feature-count chart for a file check_qc_quality() excluded from
-  # correspondence entirely (zero peaks). Hover text already renders NA
-  # values as literal "NA" (see sprintf("%.4g", NA) above), so only the
-  # plotted height needs substituting -- the underlying data stays NA.
+  # plot_ly() drops NA bars entirely; draw them at 0 (hover still says NA).
   plot_values <- ifelse(is.na(values), 0, values)
 
   p <- plotly::plot_ly(
@@ -314,7 +195,7 @@ plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thre
     text = hover, hoverinfo = "text", showlegend = FALSE
   )
 
-  # Invisible dummy traces just to populate a clickable batch-color legend.
+  # Legend-only traces, one per batch.
   for (b in unique_batches) {
     p <- plotly::add_trace(
       p, x = injection_order[1], y = 0, type = "bar", name = b,
@@ -323,8 +204,7 @@ plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thre
     )
   }
 
-  # A type with zero peak-picked files has no threshold to draw (NA) --
-  # skip it rather than plot a line at NA.
+  # Skip NA thresholds (a type with no usable files).
   threshold_types <- names(thresholds)[!is.na(thresholds)]
 
   plotly::layout(
@@ -349,15 +229,11 @@ plot_qc_metric <- function(values, flagged, batches, reasons, sample_types, thre
   )
 }
 
-#' Generate an interactive HTML report of QC quality check results: one
-#' raw-peak-count chart and one aligned-feature-count chart per group,
-#' colored by batch (faded = flagged), pass/fail threshold(s) marked on
-#' both, hover for exact values and flag reason.
+#' Write the QC report: per group, a peak-count-ratio chart and an
+#' aligned-feature-count chart.
 #'
-#' @param results_by_group Named list of `check_qc_quality()` result
-#'   data.frames, one per group (each carrying `raw_peak_count_threshold`/
-#'   `feature_threshold` attributes — see `check_qc_quality()`).
-#' @param out_path Path to write the HTML report to.
+#' @param results_by_group Named list of `check_qc_quality()` results.
+#' @param out_path HTML file to write.
 generate_qc_report <- function(results_by_group, out_path) {
   dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
 
@@ -366,10 +242,11 @@ generate_qc_report <- function(results_by_group, out_path) {
     result <- results_by_group[[group_name]]
 
     plots[[length(plots) + 1]] <- plot_qc_metric(
-      result$raw_peak_count, result$flagged, result$batch, result$reason, result$sample_type,
-      attr(result, "raw_peak_count_threshold"),
+      result$peak_ratio, result$flagged, result$batch, result$reason, result$sample_type,
+      c("Failed-injection" = attr(result, "threshold")),
       result$sample_label, result$injection_order,
-      sprintf("%s — Raw peak count", group_name), "Raw peak count"
+      sprintf("%s — Peak count relative to batch reference (75th pct of samples + sQC)", group_name),
+      "Peak count / batch reference"
     )
     plots[[length(plots) + 1]] <- plot_qc_metric(
       result$aligned_feature_count, result$flagged, result$batch, result$reason, result$sample_type,

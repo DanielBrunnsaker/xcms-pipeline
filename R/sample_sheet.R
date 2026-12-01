@@ -1,10 +1,36 @@
-# Assembly of the sample sheet written for manual review.
+# Assembly of the sample sheet written for manual review, plus two small
+# helpers shared by the rest of the pipeline (every script sources this
+# file first).
 
-#' Copy a file to a timestamped backup path before it gets overwritten, if
-#' it exists. Guards against silently clobbering manual edits (sample_group,
-#' notes, QC review, ...) when a script re-writes the same sheet path.
+#' Every `sample_type` the pipeline knows. Anything else in an included row
+#' is rejected by `validate_sample_sheet()`.
+SAMPLE_TYPES <- c("Sample", "sQC", "ltQC", "Blank")
+
+#' A `qc_flagged` vector with NULL (column absent) or NA read as FALSE --
+#' flagging is opt-in, so a sheet that never went through
+#' check_qc_quality.R excludes nothing.
 #'
-#' @param path Path to the file that's about to be overwritten.
+#' @param qc_flagged The `qc_flagged` column, or NULL.
+#' @param n Number of rows (used when `qc_flagged` is NULL).
+qc_flags <- function(qc_flagged, n) {
+  if (is.null(qc_flagged)) {
+    return(rep(FALSE, n))
+  }
+  qc_flagged[is.na(qc_flagged)] <- FALSE
+  qc_flagged
+}
+
+#' Positions of up to `k` items spread evenly over `1..n`, first and last
+#' included -- how files are spread across injection order wherever a
+#' subset is picked.
+spread_indices <- function(n, k) {
+  unique(round(seq(1, n, length.out = min(k, n))))
+}
+
+#' Copy a file to a timestamped backup before it gets overwritten, so manual
+#' edits to the sheet are never lost.
+#'
+#' @param path File about to be overwritten (no-op if it doesn't exist).
 backup_file <- function(path) {
   if (!file.exists(path)) {
     return(invisible(NULL))
@@ -17,44 +43,22 @@ backup_file <- function(path) {
   invisible(backup_path)
 }
 
-#' Build a globally-unique, human-readable `sample_label` for every row --
-#' this is the identifier used downstream as `feature_table.csv`'s column
-#' names (see `build_feature_table()`), so it must never collide across
-#' the WHOLE sheet, not just within one batch: the same sample_type/
-#' sample_name repeating once per batch (e.g. one "sQC03" in every batch)
-#' is the NORMAL case for a multi-batch study, not an edge case -- an
-#' unqualified label would silently collide across every batch that has
-#' one, corrupting the feature table's column headers (two physically
-#' different injections sharing one ambiguous or, after a CSV round-trip's
-#' auto-renaming, untraceable column name).
+#' Build a unique, readable `sample_label` for every row. It becomes the
+#' column names of feature_table.csv, so it must not collide anywhere in the
+#' sheet. The same QC name repeating once per batch is the normal case.
 #'
-#' Layered, in increasing order of how unusual the input has to be to
-#' reach that layer -- each layer is a fallback for the previous one
-#' failing to guarantee uniqueness, not an alternative to it:
-#' 1. `batch-sample_name` (e.g. "B9W21-sQC03") -- covers the normal case.
-#' 2. Within a batch, if `sample_name` still repeats (e.g. two physical
-#'    plates both injecting "sQC01" in the same batch), insert the plate --
-#'    real plate token if parsed, else a synthetic "Plate1"/"Plate2"/...
-#'    assigned by chronological injection_order (matches the reference
-#'    pipeline's own convention for this exact case).
-#' 3. Any label STILL duplicated after (1)+(2) -- e.g. the same real plate
-#'    value recorded for two rows in one batch, so (2) doesn't actually
-#'    separate them -- gets that row's `injection_order` appended. Only
-#'    ever invoked to break a tie within a single already-batch-qualified
-#'    label, so it only needs to be unique WITHIN that batch, not globally.
-#' 4. Absolute backstop: `make.unique()` over the whole vector. Only fires
-#'    if (1)-(3) still left a collision (e.g. duplicate injection_order
-#'    too) -- guarantees mathematical uniqueness regardless of how
-#'    malformed the input metadata turns out to be, rather than trusting
-#'    the hierarchy above to always be sufficient on its own.
+#' Each step only applies if the previous one left duplicates:
+#' 1. `batch-sample_name`, e.g. "B9W21-sQC03".
+#' 2. Same name twice within a batch (two plates): insert the plate token,
+#'    or a synthetic "Plate1"/"Plate2" by injection order.
+#' 3. Still duplicated: append injection_order.
+#' 4. Backstop: `make.unique()`.
 #'
-#' A heuristic in the sense that a wrong/synthetic plate guess is possible
-#' (kept in a separate `sample_label` column, not overwriting `sample_name`/
-#' `plate`, so it's easy to spot and fix during review) -- but the
-#' uniqueness of the result itself is guaranteed, not just likely.
+#' A guessed plate can be wrong, but it only affects `sample_label`, so
+#' it's easy to spot and fix during review.
 #'
-#' @param parsed Data frame as returned by `scan_mzml_files()`.
-#' @return The same data frame with a new `sample_label` column.
+#' @param parsed Data frame from `scan_mzml_files()`.
+#' @return `parsed` with a `sample_label` column.
 disambiguate_sample_names <- function(parsed) {
   label <- paste0(parsed$batch, "-", parsed$sample_name)
 
@@ -74,33 +78,24 @@ disambiguate_sample_names <- function(parsed) {
     }
   }
 
-  # Layer 3 -- injection_order is a true rank with no ties WITHIN a batch,
-  # so appending it always breaks a same-batch collision that (1)+(2)
-  # didn't (e.g. an identical real plate value recorded on both rows).
+  # Step 3: injection_order has no ties within a batch.
   still_dup <- duplicated(label) | duplicated(label, fromLast = TRUE)
   label[still_dup] <- paste0(label[still_dup], "-run", parsed$injection_order[still_dup])
 
-  # Layer 4 -- absolute backstop, not expected to ever actually fire given
-  # (1)-(3), but cheap insurance against metadata malformed enough to slip
-  # past all three (e.g. duplicate injection_order too).
+  # Step 4: backstop for badly malformed metadata.
   label <- make.unique(label, sep = "-dup")
 
   parsed$sample_label <- label
   parsed
 }
 
-#' Build the sample sheet data frame from parsed mzML filename metadata.
+#' Build the sample sheet from parsed filename metadata: add blank columns
+#' for manual review and sort the rows.
 #'
-#' Adds columns that can't be derived from the filename (left blank for the
-#' user to fill in during manual review) and sorts rows for easy checking.
+#' Unparsed (`needs_review`) rows get `include = FALSE` until someone fills
+#' in their metadata by hand.
 #'
-#' `include` defaults to FALSE (not the usual TRUE) for `needs_review` rows
-#' -- a file whose name couldn't be parsed at all has no reliable
-#' batch/column/polarity/sample_type, so it shouldn't silently enter QC
-#' checking or peak picking until someone's filled those in by hand and
-#' flipped `include` back on.
-#'
-#' @param parsed Data frame as returned by `scan_mzml_files()`.
+#' @param parsed Data frame from `scan_mzml_files()`.
 #' @return A data frame ready to be written to Excel.
 build_sample_sheet <- function(parsed) {
   parsed <- disambiguate_sample_names(parsed)
@@ -109,23 +104,38 @@ build_sample_sheet <- function(parsed) {
   parsed$notes <- NA_character_
   parsed$include <- !parsed$needs_review
 
-  parsed <- parsed[order(parsed$column, parsed$polarity, parsed$batch_plate, parsed$injection_order), ]
+  # injection_order is a study-wide chronological rank, so it alone orders
+  # rows within a column/polarity group. Don't sort by batch name: as text,
+  # "B10" sorts before "B2".
+  parsed <- parsed[order(parsed$column, parsed$polarity, parsed$injection_order), ]
 
   parsed[, c(
     "filepath", "filename", "needs_review", "parse_error", "date", "batch",
-    "plate", "batch_plate", "column", "polarity", "sample_name",
+    "plate", "column", "polarity", "sample_name",
     "sample_label", "sample_type", "is_qc", "injection_order",
     "injection_order_source", "spectrum_mode", "instrument", "sample_group",
     "notes", "include"
   )]
 }
 
-#' Get a sheet's `include` values, defaulting to TRUE for every row if the
-#' column doesn't exist (e.g. a hand-made sheet, or one generated before
-#' this existed) or is blank for a given row — inclusion is opt-out, not
-#' opt-in, so absence never silently excludes anything.
+#' Read a sample sheet from Excel. All scripts should read the sheet
+#' through this.
 #'
-#' @param sheet Sample sheet rows (or a subset).
+#' By default readxl guesses column types from the first 1000 rows only. A
+#' text column that is blank there (`plate`, `notes`, ...) is read as
+#' logical and its later values become NA, which scripts that write the
+#' sheet back would make permanent. `guess_max = 1e6` checks every row.
+#'
+#' @param path Path to the .xlsx file.
+#' @return A data.frame.
+read_sample_sheet <- function(path) {
+  as.data.frame(readxl::read_excel(path, guess_max = 1e6))
+}
+
+#' Get a sheet's `include` values. A missing column or blank cell means
+#' TRUE: inclusion is opt-out.
+#'
+#' @param sheet Sample sheet rows.
 get_included <- function(sheet) {
   if (!"include" %in% names(sheet)) {
     return(rep(TRUE, nrow(sheet)))
@@ -151,17 +161,16 @@ generate_sample_sheet <- function(raw_dir, out_path) {
   invisible(sheet)
 }
 
-#' Validate that a sample sheet has what the peak-picking pipeline needs.
+#' Check that a sample sheet (generated or hand-made) has what the pipeline
+#' needs: required columns and types, and for included rows: no blank
+#' required fields, a known `sample_type`, existing files, and unique
+#' `sample_label`s within each column/polarity group.
 #'
-#' The sheet may have been produced by `generate_sample_sheet()` or supplied
-#' by hand, so this checks the columns the pipeline actually depends on
-#' rather than assuming any particular origin.
-#'
-#' @param sheet Data frame read from a sample sheet Excel file.
+#' @param sheet Data frame read from a sample sheet.
 validate_sample_sheet <- function(sheet) {
   required_cols <- c(
-    "filepath", "column", "polarity", "sample_name", "sample_label",
-    "sample_type", "is_qc", "injection_order"
+    "filepath", "batch", "column", "polarity", "sample_name", "sample_label",
+    "sample_type", "injection_order"
   )
   missing_cols <- setdiff(required_cols, names(sheet))
   if (length(missing_cols) > 0) {
@@ -172,45 +181,36 @@ validate_sample_sheet <- function(sheet) {
     )
   }
 
-  if (!is.character(sheet$filepath)) {
-    stop("Sample sheet column `filepath` must be character.", call. = FALSE)
-  }
-  if (!is.character(sheet$sample_name)) {
-    stop("Sample sheet column `sample_name` must be character.", call. = FALSE)
-  }
-  if (!is.character(sheet$sample_label)) {
-    stop("Sample sheet column `sample_label` must be character.", call. = FALSE)
-  }
-  if (!is.character(sheet$sample_type)) {
-    stop("Sample sheet column `sample_type` must be character.", call. = FALSE)
-  }
-  if (!is.logical(sheet$is_qc)) {
-    stop("Sample sheet column `is_qc` must be logical (TRUE/FALSE).", call. = FALSE)
+  for (col in c("filepath", "sample_name", "sample_label", "sample_type")) {
+    if (!is.character(sheet[[col]])) {
+      stop(sprintf("Sample sheet column `%s` must be character.", col), call. = FALSE)
+    }
   }
   if (!is.numeric(sheet$injection_order)) {
     stop("Sample sheet column `injection_order` must be numeric.", call. = FALSE)
   }
 
-  missing_files <- sheet$filepath[!file.exists(sheet$filepath)]
-  if (length(missing_files) > 0) {
-    stop(
-      "Sample sheet references file(s) that don't exist on disk:\n  ",
-      paste(missing_files, collapse = "\n  "),
-      call. = FALSE
-    )
-  }
-
-  # sample_label becomes feature_table.csv's column names (see
-  # build_feature_table()) -- a collision here doesn't error loudly, it
-  # silently produces ambiguous/duplicate column headers that a later CSV
-  # re-read auto-renames (".1", ".2", ...), permanently losing which file
-  # a column actually came from. disambiguate_sample_names() guarantees
-  # uniqueness for a sheet it generated, but this also has to catch a
-  # hand-edited or hand-made sheet where that guarantee doesn't hold --
-  # checked per column/polarity group (what actually becomes one feature
-  # table) among only the rows that will actually be processed
-  # (get_included()), so an excluded/needs_review row never trips this.
+  # Excluded rows may be incomplete (e.g. unparsed filenames) or point at
+  # deleted files.
   included <- get_included(sheet)
+  stop_on_rows <- function(bad, problem) {
+    if (any(bad)) {
+      stop(sprintf(
+        "%d included row(s) %s (fix them, or set include = FALSE):\n  %s",
+        sum(bad), problem, paste(sheet$filepath[bad], collapse = "\n  ")
+      ), call. = FALSE)
+    }
+  }
+  stop_on_rows(included & !stats::complete.cases(sheet[, required_cols]), "have a blank required field")
+  stop_on_rows(
+    included & !sheet$sample_type %in% SAMPLE_TYPES,
+    sprintf("have a sample_type other than %s", paste(SAMPLE_TYPES, collapse = "/"))
+  )
+  stop_on_rows(included & !file.exists(sheet$filepath), "reference a file that doesn't exist on disk")
+
+  # sample_label becomes the feature table's column names, so a duplicate
+  # would silently make columns ambiguous. Checked per column/polarity
+  # group (one feature table each).
   if (any(included)) {
     group_key <- paste(sheet$column[included], sheet$polarity[included], sheet$sample_label[included], sep = "|||")
     dup <- duplicated(group_key) | duplicated(group_key, fromLast = TRUE)
