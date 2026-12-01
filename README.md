@@ -10,10 +10,11 @@ Modeled after [MetaboComp/xcms_pipeline](https://github.com/MetaboComp/xcms_pipe
 
 ## Setup
 
-Requires only Docker (WSL2 backend on Windows).
+Requires only Docker (WSL2 backend on Windows). On Linux, put `sudo` before
+`docker build` unless you're in the `docker` group.
 
 ```
-git clone <repo-url> xcms-pipeline && cd xcms-pipeline
+git clone https://github.com/DanielBrunnsaker/xcms-pipeline.git && cd xcms-pipeline
 docker build --build-arg GIT_COMMIT=$(git describe --always --dirty) -t xcms-pipeline .
 ```
 
@@ -24,17 +25,16 @@ versions come from `renv.lock`. `GIT_COMMIT` is written to every run's
 
 ## Running
 
-All commands mount your data folder (the one holding the `.mzML` files,
-subfolders allowed) as `/data`:
-
-```
-DOCKER="docker run --rm -v /path/to/data:/data xcms-pipeline Rscript"
-```
+Run each step from the repo folder with `./run.sh <data-folder> <script>`.
+The data folder holds one study's `.mzML` files (subfolders, e.g. per
+batch, are fine); `metadata/` and `output/` are created inside it. Column,
+polarity and batch come from the filenames, not the folders. `run.sh` uses
+`sudo docker` when needed and writes files as you, not root.
 
 ### 1. Generate the sample sheet
 
 ```
-$DOCKER scripts/generate_sample_sheet.R /data
+./run.sh /path/to/data generate_sample_sheet.R
 ```
 
 This writes `metadata/sample_sheet.xlsx` and parses batch, plate, column,
@@ -61,8 +61,8 @@ backed up before it's overwritten, so rerunning won't lose your edits.
 ### 2. Check QC injections
 
 ```
-$DOCKER scripts/check_qc_quality.R /data          # sQC + ltQC
-$DOCKER scripts/check_qc_quality.R /data false    # sQC only
+./run.sh /path/to/data check_qc_quality.R          # sQC + ltQC
+./run.sh /path/to/data check_qc_quality.R false    # sQC only
 ```
 
 This flags bad QC injections so IPO never tunes parameters on them. It writes
@@ -74,8 +74,11 @@ data: step 3 runs its own check on every file.
 ### 3. Run the pipeline
 
 ```
-$DOCKER scripts/run_peak_picking.R /data [ipo_scope] [ipo_subset_size] [ipo_fresh] [retgroup_qc_type] [center_sample] [injection_check]
+./run.sh /path/to/data run_peak_picking.R [ipo_scope] [ipo_subset_size] [ipo_fresh] [retgroup_qc_type] [center_sample] [injection_check]
 ```
+
+A run takes hours. Over SSH, start it inside `tmux` so it survives a dropped
+connection.
 
 Arguments are positional, so to set one you must also give every argument
 before it.
@@ -93,14 +96,15 @@ Example: per-batch tuning on 8 files, and stop after the injection check to
 look at it first:
 
 ```
-$DOCKER scripts/run_peak_picking.R /data batch 8 false auto qc stop
+./run.sh /path/to/data run_peak_picking.R batch 8 false auto qc stop
 ```
 
 Peak picking is cached, so rerunning afterwards with `exclude` continues
 straight to alignment.
 
 Parallel steps use all cores minus 2 by default, or at most
-`XCMS_PIPELINE_CORES` (`docker run -e XCMS_PIPELINE_CORES=8 ...`).
+`XCMS_PIPELINE_CORES` (`XCMS_PIPELINE_CORES=8 ./run.sh ...`); set it on a
+shared server.
 Alignment uses at most 4 workers and gap filling at most 8, because each
 worker holds a copy of the whole group.
 

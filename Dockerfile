@@ -4,7 +4,7 @@
 # Build:
 #   docker build --build-arg GIT_COMMIT=$(git describe --always --dirty) -t xcms-pipeline .
 # Run (see README.md):
-#   docker run --rm -v /path/to/data:/data xcms-pipeline Rscript scripts/run_peak_picking.R /data
+#   ./run.sh /path/to/data run_peak_picking.R
 # Tests:
 #   docker run --rm xcms-pipeline Rscript tests/testthat.R
 
