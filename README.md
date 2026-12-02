@@ -132,7 +132,7 @@ for every flagged QC.
 1. **`output/<group>/sample_qc.csv`**: one row per file, combining every
    check. Sort by `notes`; every row with a note needs a look.
    - `injection_status = failed`: the file had under 25% (study sample) or
-     50% (sQC/ltQC) of its batch's typical peak count. `injection_ratio`
+     35% (sQC/ltQC) of its batch's typical peak count. `injection_ratio`
      gives the exact fraction.
    - `alignment_status = excluded`: obiwarp couldn't align the file (reason
      in `notes`).
@@ -143,13 +143,17 @@ for every flagged QC.
      rather than detected. A file far above the others is suspect even if it
      passed everything else.
    - `in_feature_table = FALSE`: the file isn't in the feature table.
+   - `median_peak_width_s`: median width of the file's picked peaks. Against
+     injection order it should be roughly flat; a jump (e.g. a column
+     replacement) means one global centWave setting may not fit both sides.
 2. **`output/log_<timestamp>.txt`**: the full console log. Search for
    `WARNING`, especially these two:
    - "number of failed files changes with the threshold": failures don't
      form a clear group. Check `injection_check_sensitivity.csv` and the
      `ratio` column before trusting the exclusion.
-   - "no QC anchor left": every QC of a type failed in a batch, so that
-     batch can't be QC-corrected downstream.
+   - "no QC anchor left": every QC of a type failed on a plate
+     (`batch_plate`), so that plate has no QC of that type for downstream
+     correction.
 3. **`injection_check.csv` / `alignment_log.csv`**: the full detail behind
    `sample_qc.csv`, if you need it.
 4. **`feature_table.csv`**: `n_detected` and `n_filled` per feature. A
@@ -162,7 +166,7 @@ for every flagged QC.
 | Which files are used, their type, their instrument | The sample sheet (`include`, `sample_type`, `instrument`). No code changes needed. |
 | centWave starting values and IPO2 search bounds per instrument/column/polarity | `R/instrument_params.R` |
 | obiwarp settings (fixed, never tuned; xcms defaults otherwise), and grouping values for a group without enough QCs to tune them | `alignment` in `R/instrument_params.R` (see below) |
-| Failed-injection rule (25% for study samples, 50% for QCs, 75th percentile, minimum 3 reference files) | Constants at the top of `R/injection_check.R` |
+| Failed-injection rule (25% for study samples, 35% for QCs, 75th percentile, minimum 3 reference files) | Constants at the top of `R/injection_check.R` |
 | Alignment shift flag (4×), alignment-failure stop (5%), correspondence `minFraction` (0.2) | Constants at the top of `R/peak_picking.R` |
 | Core count | The `XCMS_PIPELINE_CORES` environment variable (caps every step) |
 
@@ -211,16 +215,18 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 
 - **Failed injections**, per batch: the reference is the 75th percentile of
   peak count over study samples and sQCs. A study sample fails if it has
-  fewer than 25% of that, an sQC or ltQC if it has fewer than 50%. QCs are
+  fewer than 25% of that, an sQC or ltQC if it has fewer than 35%. QCs are
   the same material in every injection, so a healthy one sits near the
-  reference; study samples vary for real, so only outright failures are
-  removed. ltQC is checked but doesn't set the reference (it's a different
+  reference (0.8-1.2 in OPTIMA RP_POS). The typical QC failure is an empty
+  vial, at 10-27%, near blank level; QCs in a batch losing signal went down
+  to 42% and are needed for drift correction, so 35% sits between. Study
+  samples vary for real, so only outright failures are removed. ltQC is checked but doesn't set the reference (it's a different
   plasma). Blanks aren't checked. Because study samples set the reference, a
   batch where every QC failed is still caught, and if every file is healthy,
   nothing is removed. Suggested paper wording: *"Within each analytical
   batch, a reference peak count was defined as the 75th percentile of the
   peak counts of the study samples and sQCs. Study samples with fewer than
-  25%, and QC injections (sQC and ltQC) with fewer than 50%, of this
+  25%, and QC injections (sQC and ltQC) with fewer than 35%, of this
   reference were considered failed injections and excluded prior to
   alignment."*
 - **Alignment**: each file is obiwarp-aligned to one reference QC

@@ -196,6 +196,7 @@ process_group <- function(group_name, group_sheet) {
   # which a missed injection would distort.
   message(sprintf("\n--- Checking for failed injections in group: %s ---", group_name))
   injection <- check_injections(sheet, peak_counts_per_file(xdata))
+  injection$median_peak_width_s <- round(median_peak_widths(xcms::chromPeaks(xdata), nrow(sheet)), 2)
   report_injection_check(injection, group_name)
   write_injection_check(injection, out_dir)
   # Written now so a group that stops later still has its summary; replaced

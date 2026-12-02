@@ -70,21 +70,21 @@ test_that("QCs are held to a stricter threshold than study samples", {
   counts <- c(rep(1000, 6), 300, 1000, 300, 600, 1)
   result <- check_injections(sheet, counts)
   expect_equal(result$status, c(rep("passed", 8), "failed", "passed", "not checked"))
-  expect_equal(result$threshold, c(rep(0.25, 7), 0.5, 0.5, 0.5, NA))
-  expect_match(result$reason[9], "below 50%")
-  expect_equal(format_thresholds(INJECTION_THRESHOLDS), "Sample 25%, sQC 50%, ltQC 50%")
+  expect_equal(result$threshold, c(rep(0.25, 7), 0.35, 0.35, 0.35, NA))
+  expect_match(result$reason[9], "below 35%")
+  expect_equal(format_thresholds(INJECTION_THRESHOLDS), "Sample 25%, sQC 35%, ltQC 35%")
 })
 
 test_that("injection_sensitivity counts failures per type, around its own threshold", {
   sheet <- make_sheet(c(rep("Sample", 8), "sQC", "sQC"), "B1")
   # Sample ratios 0.1 and 0.28: the second fails at 30%/35% but not at 25%.
-  # sQC ratio 0.45: fails from 50% up.
-  counts <- c(rep(1000, 6), 100, 280, 1000, 450)
+  # sQC ratio 0.3: fails from 35% up.
+  counts <- c(rep(1000, 6), 100, 280, 1000, 300)
   result <- check_injections(sheet, counts)
   sens <- injection_sensitivity(result)
   expect_equal(sens$threshold[sens$sample_type == "Sample"], c(0.15, 0.20, 0.25, 0.30, 0.35))
   expect_equal(sens$n_failed[sens$sample_type == "Sample"], c(1, 1, 1, 2, 2))
-  expect_equal(sens$threshold[sens$sample_type == "sQC"], c(0.3, 0.4, 0.5, 0.6, 0.7))
+  expect_equal(sens$threshold[sens$sample_type == "sQC"], c(0.21, 0.28, 0.35, 0.42, 0.49))
   expect_equal(sens$n_failed[sens$sample_type == "sQC"], c(0, 0, 1, 1, 1))
   subset_sens <- injection_sensitivity(result[7, ])
   expect_equal(unique(subset_sens$sample_type), "Sample")
@@ -101,15 +101,28 @@ test_that("report_injection_check warns when the count depends on the threshold"
   expect_false(any(grepl("changes with the threshold", msgs)))
 })
 
-test_that("batches_without_qc lists batches whose QCs all failed", {
+test_that("batch_plates_without_qc lists batches whose QCs all failed", {
   sheet <- make_sheet(
     c(rep("Sample", 4), "sQC", "sQC", rep("Sample", 4), "sQC", "sQC"),
     rep(c("B1", "B2"), each = 6)
   )
   counts <- c(rep(1000, 4), 50, 50, rep(1000, 4), 1000, 50)
-  no_qc <- batches_without_qc(check_injections(sheet, counts))
-  expect_equal(no_qc$batch, "B1")
+  no_qc <- batch_plates_without_qc(check_injections(sheet, counts))
+  expect_equal(no_qc$batch_plate, "B1")
   expect_equal(no_qc$sample_type, "sQC")
+  expect_equal(no_qc$n_files, 2)
+})
+
+test_that("batch_plates_without_qc works per plate when the sheet has batch_plate", {
+  sheet <- make_sheet(c(rep("Sample", 4), "sQC", "sQC", rep("Sample", 4), "sQC", "sQC"), "B1")
+  sheet$batch_plate <- rep(c("B1_Plate1", "B1_Plate2"), each = 6)
+  # The batch still has good sQCs (Plate1), but Plate2 has none left.
+  counts <- c(rep(1000, 4), 1000, 1000, rep(1000, 4), 50, 50)
+  result <- check_injections(sheet, counts)
+  no_qc <- batch_plates_without_qc(result)
+  expect_equal(no_qc$batch_plate, "B1_Plate2")
+  msgs <- testthat::capture_messages(report_injection_check(result, "RP_POS"))
+  expect_true(any(grepl("every sQC in B1_Plate2 \\(2 file\\(s\\)\\)", msgs)))
 })
 
 test_that("select_reference_samples spreads up to n samples per batch", {

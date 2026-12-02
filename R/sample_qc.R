@@ -26,6 +26,7 @@ build_sample_qc <- function(injection, alignment_log = NULL, feature_table = NUL
     sample_type = injection$sample_type,
     injection_order = injection$injection_order,
     peak_count = injection$peak_count,
+    median_peak_width_s = if (is.null(injection$median_peak_width_s)) NA_real_ else injection$median_peak_width_s,
     injection_ratio = round(injection$ratio, 3),
     injection_status = injection$status,
     alignment_status = NA_character_,

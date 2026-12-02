@@ -74,3 +74,15 @@ test_that("build_sample_qc keeps every note on a file (flag mode: failed but kep
   expect_match(qc$notes[3], "^failed injection.*; large retention-time shift")
   expect_true(all(is.na(qc$notes[-3])))
 })
+
+test_that("build_sample_qc carries the median peak width when given", {
+  injection <- injection_fixture()
+  expect_true(all(is.na(build_sample_qc(injection)$median_peak_width_s)))
+  injection$median_peak_width_s <- c(5.1, 5.3, NA, 5.0, 5.2)
+  expect_equal(build_sample_qc(injection)$median_peak_width_s, c(5.1, 5.3, NA, 5.0, 5.2))
+})
+
+test_that("median_peak_widths is per file, NA for a file without peaks", {
+  cp <- cbind(rtmin = c(10, 20, 30, 40), rtmax = c(14, 26, 33, 50), sample = c(1, 1, 3, 3))
+  expect_equal(median_peak_widths(cp, 3), c(5, NA, 6.5))
+})

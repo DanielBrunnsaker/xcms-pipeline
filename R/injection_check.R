@@ -5,12 +5,16 @@
 # Rule, per batch:
 #   reference = 75th percentile of peak count over study samples + sQC
 #   a study sample fails if its peak count < 25% of the reference,
-#   an sQC or ltQC if < 50%
+#   an sQC or ltQC if < 35%
 #
 # - QCs are held to a stricter threshold: every injection of a QC is the
-#   same material, so a healthy one sits near the reference, and a bad QC
-#   would distort drift correction downstream. Study samples vary for real,
-#   and losing one can't be undone, so only outright failures are removed.
+#   same material, so a healthy one sits near the reference (0.8-1.2 in
+#   OPTIMA RP_POS), and a bad QC would distort drift correction downstream.
+#   The typical QC failure is an empty vial (not refilled between plates):
+#   10-27% there, near blank level. The lowest real QCs, in a batch losing
+#   signal, were at 42%, and drift correction needs those; 35% sits between.
+#   Study samples vary for real, and losing one can't be undone, so only
+#   outright failures are removed.
 # - ltQC (a different plasma) is checked but doesn't set the reference.
 #   Since the samples set it, a batch where every QC failed is still caught.
 # - Blanks aren't checked: early cleanup blanks carry atypical signal.
@@ -25,20 +29,20 @@
 # Paper wording: "Within each analytical batch, a reference peak count was
 # defined as the 75th percentile of the peak counts of the study samples and
 # sQCs. Study samples with fewer than 25%, and QC injections (sQC and ltQC)
-# with fewer than 50%, of this reference were considered failed injections
+# with fewer than 35%, of this reference were considered failed injections
 # and excluded prior to alignment."
 
 # Tunable settings. Changing them changes which files are excluded; they are
 # recorded in each run's run_info file.
 # Fail below this fraction of the batch reference, per sample type. Only
 # these types are checked.
-INJECTION_THRESHOLDS <- c(Sample = 0.25, sQC = 0.5, ltQC = 0.5)
+INJECTION_THRESHOLDS <- c(Sample = 0.25, sQC = 0.35, ltQC = 0.35)
 INJECTION_REFERENCE_QUANTILE <- 0.75 # batch reference = this quantile of Sample + sQC
 INJECTION_MIN_REFERENCE <- 3 # Sample + sQC files a batch needs for a reference
 INJECTION_REFERENCE_TYPES <- c("Sample", "sQC")
 INJECTION_SENSITIVITY_FACTORS <- c(0.6, 0.8, 1, 1.2, 1.4) # x each type's threshold
 
-#' "Sample 25%, sQC 50%, ltQC 50%", for logs and run_info.
+#' "Sample 25%, sQC 35%, ltQC 35%", for logs and run_info.
 #' @param thresholds Named thresholds (fractions).
 format_thresholds <- function(thresholds) {
   paste(sprintf("%s %g%%", names(thresholds), 100 * thresholds), collapse = ", ")
@@ -92,7 +96,7 @@ check_injections <- function(sheet, peak_count, thresholds = INJECTION_THRESHOLD
     n_reference[no_ref], min_reference
   )
 
-  id_cols <- intersect(c("filepath", "sample_label", "injection_order"), names(sheet))
+  id_cols <- intersect(c("filepath", "sample_label", "injection_order", "batch_plate"), names(sheet))
   result <- data.frame(
     sheet[, id_cols, drop = FALSE],
     batch = batches,
@@ -133,22 +137,27 @@ injection_sensitivity <- function(result) {
   do.call(rbind, rows)
 }
 
-#' Batches where every checked file of a QC type failed, leaving no QC for
-#' downstream batch correction.
+#' Plates (`batch_plate`; batches if the sheet has none) where every
+#' checked file of a QC type failed, leaving no QC of that type for
+#' downstream plate-level correction.
 #'
 #' @param result `check_injections()` result.
-#' @return data.frame(batch, sample_type), possibly empty.
-batches_without_qc <- function(result) {
+#' @return data.frame(batch_plate, sample_type, n_files), possibly empty.
+batch_plates_without_qc <- function(result) {
+  units <- if (is.null(result$batch_plate)) result$batch else result$batch_plate
   rows <- list()
   for (type in c("sQC", "ltQC")) {
-    for (b in unique(result$batch[result$sample_type == type])) {
-      idx <- which(result$batch %in% b & result$sample_type == type & result$status %in% c("passed", "failed"))
+    for (u in unique(units[result$sample_type == type])) {
+      idx <- which(units %in% u & result$sample_type == type & result$status %in% c("passed", "failed"))
       if (length(idx) > 0 && all(result$status[idx] == "failed")) {
-        rows[[length(rows) + 1]] <- data.frame(batch = b, sample_type = type, stringsAsFactors = FALSE)
+        rows[[length(rows) + 1]] <- data.frame(batch_plate = u, sample_type = type, n_files = length(idx), stringsAsFactors = FALSE)
       }
     }
   }
-  if (length(rows) == 0) data.frame(batch = character(0), sample_type = character(0)) else do.call(rbind, rows)
+  if (length(rows) == 0) {
+    return(data.frame(batch_plate = character(0), sample_type = character(0), n_files = integer(0)))
+  }
+  do.call(rbind, rows)
 }
 
 #' Log a `check_injections()` result: failures, unevaluated files, the
@@ -201,14 +210,27 @@ report_injection_check <- function(result, label) {
     }
   }
 
-  no_qc <- batches_without_qc(result)
+  no_qc <- batch_plates_without_qc(result)
   if (nrow(no_qc) > 0) {
     message(
-      "  WARNING: every ", paste(sprintf("%s in batch %s", no_qc$sample_type, no_qc$batch), collapse = ", every "),
-      " failed -- these batches have no QC anchor left for downstream batch correction."
+      "  WARNING: no QC anchor left for downstream plate-level correction: every ",
+      paste(sprintf("%s in %s (%d file(s))", no_qc$sample_type, no_qc$batch_plate, no_qc$n_files), collapse = ", every "),
+      " failed."
     )
   }
   invisible(result)
+}
+
+#' Median width (rtmax - rtmin, s) of each file's picked peaks, in file
+#' order; NA for a file without peaks. Plotted against injection order it
+#' shows whether chromatography changed over the study (e.g. a column
+#' replacement), which is when one global centWave setting stops fitting.
+#'
+#' @param chrom_peaks Matrix from `xcms::chromPeaks()`.
+#' @param n_files Number of files.
+median_peak_widths <- function(chrom_peaks, n_files) {
+  widths <- chrom_peaks[, "rtmax"] - chrom_peaks[, "rtmin"]
+  as.numeric(tapply(widths, factor(chrom_peaks[, "sample"], levels = seq_len(n_files)), stats::median))
 }
 
 #' Per-file picked peak count of an XCMSnExp, in file order.
