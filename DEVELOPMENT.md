@@ -56,6 +56,12 @@ grouping (`bw`, `binSize`), on QCs that are already aligned.
   obiwarp bending 150-210 s by about 3.5 s in roughly half the ltQCs
   (spread there 1.5 s before alignment, 5.3 s after; 20 compounds split
   into two features), while per-batch and per-file medians looked fine.
+  `try_obiwarp.R` found no setting in IPO's ranges that fixes it: bends
+  spread from -6 to +7 s and follow the batch (first batches one way, last
+  the other); `gapInit` 0.4 and another reference only reduce it. Raw RTs
+  already agreed within a peak width (1.2 s typical, 2.6 s for 90% of
+  compounds), so the options are peakGroups or no alignment for RP NEG,
+  screened by `try_peakgroups.R` before any pipeline change.
 - **Revisit if** alignment looks poor on real data: a known compound or
   internal standard spreads in retention time across aligned QCs by more
   than about a peak width, or many files get `shift_flagged`.

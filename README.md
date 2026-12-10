@@ -270,7 +270,11 @@ whether its settings need tuning, and whether the tuned grouping `bw` and
 `try_obiwarp.R` (when that verdict says obiwarp needs attention: which QC
 files it mis-aligns and where, and a screen of obiwarp settings within IPO's
 own ranges on a sample of ltQCs, with the setting to put in
-`R/instrument_params.R`; writes `metadata/obiwarp_trials.txt`).
+`R/instrument_params.R`; writes `metadata/obiwarp_trials.txt`),
+`try_peakgroups.R` (when no obiwarp setting fixes it: xcms's peakGroups
+alignment and no alignment against the saved obiwarp alignment, from the
+saved peaks only, fitted and scored on different compounds; writes
+`metadata/peakgroups_trials.txt`).
 Usage is in each file's header.
 
 See `DEVELOPMENT.md` for running the tests.

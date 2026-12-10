@@ -24,7 +24,7 @@ source("R/sample_sheet.R")
 source("R/parallel.R")
 source("R/peak_picking.R")
 source("R/alignment_check.R")
-source("R/obiwarp_trials.R")
+source("R/alignment_trials.R")
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1) {
@@ -58,51 +58,29 @@ for (group_name in groups) {
     next
   }
 
-  # --- QC files, peaks and anchors (as in check_alignment.R) -------------
+  # --- QC files, anchors and the problem window (as in check_alignment.R)
   file_names <- basename(xcms::fileNames(xdata))
   files <- sheet[match(file_names, basename(sheet$filepath)), , drop = FALSE]
-  qc <- choose_qc_files(files)
+  message("Finding anchor compounds...")
+  setup <- alignment_screen_setup(xdata, files)
+  if (!is.null(setup$skip)) {
+    lines <- c(lines, setup$skip)
+    next
+  }
+  qc <- setup$qc
   qc_idx <- qc$idx
   n_qc <- length(qc_idx)
-  if (n_qc < 3) {
-    lines <- c(lines, sprintf("Fewer than 3 usable QC files (%s); skipped.", qc$type))
-    next
-  }
-  cp <- xcms::chromPeaks(xdata)
-  detected <- !xcms::chromPeakData(xdata)$is_filled
-  fd <- xcms::featureDefinitions(xdata)
-  peak_feature <- rep(NA_integer_, nrow(cp))
-  peak_feature[unlist(fd$peakidx)] <- rep(seq_len(nrow(fd)), lengths(fd$peakidx))
-  qc_pos <- match(cp[, "sample"], qc_idx)
-  in_qc <- detected & !is.na(qc_pos)
-  peak_width <- stats::median(cp[in_qc, "rtmax"] - cp[in_qc, "rtmin"])
-  tol <- ALIGN_TOL_PEAK_WIDTHS * peak_width
-  in_qc_feature <- in_qc & !is.na(peak_feature)
-  detected_files <- lapply(
-    split(qc_pos[in_qc_feature], factor(peak_feature[in_qc_feature], levels = seq_len(nrow(fd)))),
-    unique
-  )
-  qc_peaks <- data.frame(file = qc_pos[in_qc], mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], into = cp[in_qc, "into"])
-  message("Finding anchor compounds...")
-  anchor_set <- qc_anchor_rts(
-    fd, detected_files, qc_peaks, qc_idx,
-    xcms::rtime(xdata, adjusted = TRUE, bySample = TRUE), xcms::rtime(xdata, adjusted = FALSE, bySample = TRUE)
-  )
-  rm(cp, qc_peaks, detected_files)
-  n_anchors <- length(anchor_set$anchors)
-  if (n_anchors < MIN_ANCHORS) {
-    lines <- c(lines, sprintf("Fewer than %d anchors: too few to judge alignment; skipped.", MIN_ANCHORS))
-    next
-  }
-  rt_raw <- anchor_set$rt_raw
-  rt_aligned <- anchor_set$rt_aligned
+  peak_width <- setup$peak_width
+  tol <- setup$tol
+  rt_raw <- setup$rt_raw
+  rt_aligned <- setup$rt_aligned
+  n_anchors <- nrow(rt_raw)
+  spread <- setup$spread
+  window <- setup$window
+  in_window <- setup$in_window
+  problem <- setup$problem
 
   # --- 1. The problem window and the files bent in it ---------------------
-  spread <- anchor_rt_spread(rt_raw, rt_aligned)
-  anchor_rt <- apply(rt_aligned, 1, stats::median, na.rm = TRUE)
-  window <- problem_regions(spread_by_rt_region(anchor_rt, spread, tol))
-  in_window <- in_regions(anchor_rt, window)
-  problem <- problem_anchors(spread, in_window, tol)
   lines <- c(lines, sprintf(
     "%d %s files, %d anchor compounds, median peak width %.1f s. Tolerance: %.1f s (half a peak width).",
     n_qc, qc$type, n_anchors, peak_width, tol

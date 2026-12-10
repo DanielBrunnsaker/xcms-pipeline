@@ -138,3 +138,67 @@ test_that("choose_qc_files prefers enough ltQCs, in injection order", {
   files$qc_flagged[1:5] <- TRUE
   expect_equal(choose_qc_files(files)$type, "sQC")
 })
+
+test_that("split_anchors alternates by RT into two equal halves", {
+  rt <- c(50, 10, 40, 20, 30, 60)
+  out <- split_anchors(rt)
+  expect_equal(sort(rt[out$fit]), c(10, 30, 50))
+  expect_equal(sort(rt[out$score]), c(20, 40, 60))
+  expect_false(any(out$fit & out$score))
+  expect_equal(sum(out$fit), 3)
+  expect_equal(sum(out$score), 3)
+})
+
+test_that("peak_group_matrix keeps fit anchors found in most files and not ambiguous", {
+  rt <- matrix(100, 4, 10)
+  rt[2, 1:2] <- NA # found in 80% of files
+  fit <- c(TRUE, TRUE, TRUE, FALSE)
+  expect_equal(nrow(peak_group_matrix(rt, fit)), 2)
+  expect_equal(nrow(peak_group_matrix(rt, fit, ambiguous = c(0, 0, 0.5, 0))), 1)
+})
+
+test_that("passes_alignment allows up to max_bent bent files", {
+  rows <- data.frame(
+    spread_median_s = c(0.6, 0.6, 2), worse_pct = c(1, 1, 1), window_worse_pct = c(2, 2, 2),
+    files_bent = c(2L, 3L, 0L), files_failed = 0L
+  )
+  expect_equal(passes_alignment(rows, raw_median = 1.2, peak_width = 3.2, max_bent = 2), c(TRUE, FALSE, FALSE))
+})
+
+test_that("peakgroups_realign lines up fitted and in-between files with xcms's peakGroups", {
+  skip_if_not_installed("xcms")
+  set.seed(2)
+  scans <- lapply(1:5, function(i) seq(0, 300, by = 0.5))
+  truth <- seq(20, 280, length.out = 60)
+  late <- (1:5) * 0.5 # file i elutes i * 0.5 s late
+  raw <- sapply(1:5, function(i) truth + late[i])
+  # Fit on files 1, 3 and 5 using the odd compounds; score files 2 and 4 on the even ones.
+  pgm <- raw[c(TRUE, FALSE), c(1, 3, 5)] + rnorm(90, 0, 0.02)
+  out <- peakgroups_realign(scans, pgm, c(1L, 3L, 5L), c(2L, 4L), raw[c(FALSE, TRUE), c(2, 4)], span = 0.2)
+  expect_lt(max(abs(out$rt_new[, 1] - out$rt_new[, 2])), 0.1)
+  expect_type(out$warnings, "character")
+})
+
+test_that("peakgroups_verdict: sQC fit first, then ltQC fit, then no alignment", {
+  row <- function(setting, fit_on = NA, span = NA, spread = 0.6, worse = 0, window_worse = 0, bent = 0L) {
+    data.frame(
+      setting = setting, fit_on = fit_on, span = span, spread_median_s = spread, spread_q90_s = spread + 1,
+      worse_pct = worse, window_worse_pct = window_worse, problem_spread_s = spread, files_bent = bent, files_failed = 0L
+    )
+  }
+  base <- rbind(row("no alignment", spread = 1.2), row("current (saved run)", "obiwarp", window_worse = 39, bent = 9L))
+  bad_sqc <- row("pg-sQC-0.2", "sQC", 0.2, window_worse = 20)
+  fixed <- peakgroups_verdict(rbind(base, row("pg-sQC-0.1", "sQC", 0.1, bent = 3L), row("pg-sQC-0.3", "sQC", 0.3, spread = 0.7)), 3.2, 142)
+  expect_match(tail(fixed, 1), "peakGroups fixes it. Fitted on the sQCs \\(span 0.3\\)")
+  expect_match(fixed[1], "no alignment 1.20 s typical")
+  ltqc_only <- peakgroups_verdict(rbind(base, bad_sqc, row("pg-ltQC-0.2", "ltQC", 0.2)), 3.2, 142)
+  expect_match(tail(ltqc_only, 1), "but not files adjusted from the sQCs")
+  no_sqc <- peakgroups_verdict(rbind(base, row("pg-ltQC-0.2", "ltQC", 0.2)), 3.2, 142)
+  expect_match(tail(no_sqc, 1), "couldn't be tested")
+  none <- peakgroups_verdict(rbind(base, bad_sqc), 3.2, 142)
+  expect_match(tail(none, 1), "no alignment does")
+  fine <- base
+  fine$window_worse_pct[2] <- 0
+  fine$files_bent[2] <- 0L
+  expect_match(tail(peakgroups_verdict(rbind(fine, bad_sqc), 3.2, 142), 1), "nothing to fix")
+})
