@@ -22,7 +22,12 @@ INSTRUMENT_PARAMS <- list(
     RP = list(
       # Rounded mean of 3 IPO2 runs on MRT/RP/POS (batches B5W17, B6W18,
       # B7W19). max_peakwidth varied a lot (15.8-36.4); revisit with more
-      # batches. NEG reuses the POS values until tuned on its own.
+      # batches. NEG reuses the POS peak-shape values.
+      # Intensity cutoffs (scripts/check_signal.R, OPTIMA study, 2026-12-10):
+      # POS `noise` and `prefilter` sit inside the blanks' background (40%
+      # of blank centroids below `noise`, 36% above the prefilter
+      # intensity); kept. NEG's background is about half of POS's, so its
+      # cutoffs are set to the same blank shares (39% and 36%).
       POS = list(
         starting_values = list(
           ppm = 5, peakwidth = c(3, 28), snthresh = 10,
@@ -37,7 +42,7 @@ INSTRUMENT_PARAMS <- list(
       NEG = list(
         starting_values = list(
           ppm = 5, peakwidth = c(3, 28), snthresh = 10,
-          prefilter = c(5, 45000), mzdiff = 0.002, noise = 20000
+          prefilter = c(5, 25000), mzdiff = 0.002, noise = 10000
         ),
         bounds = list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
@@ -47,15 +52,28 @@ INSTRUMENT_PARAMS <- list(
       )
     ),
     HILIC = list(
+      # Intensity cutoffs (scripts/check_signal.R, OPTIMA HILIC POS,
+      # 2026-12-10): below the blanks' background (19% of blank centroids
+      # below `noise`, 72% above the prefilter intensity), more permissive
+      # than RP; kept, erring low. All methods: `noise` below the median
+      # blank centroid, prefilter intensity at most ~1.6x it.
+      # Peak width and ppm start from the IPO2 result on OPTIMA HILIC POS
+      # (2026-12-10, rounded: min_peakwidth 4, max_peakwidth 28, ppm 16.4).
+      # That run hit the min_peakwidth upper bound (then 4) and came close to
+      # the ppm one (then 18), so both are widened. min_peakwidth stops at
+      # 6 s, the median HILIC peak width (vs ~3.5 s on the 6-min RP
+      # gradient): a minimum above the typical peak would miss real peaks.
+      # max_peakwidth's lower bound is 10 so the search can't propose a max
+      # below the min.
       starting_values = list(
-        ppm = 10, peakwidth = c(2.5, 30), snthresh = 10,
+        ppm = 16, peakwidth = c(4, 28), snthresh = 10,
         prefilter = c(5, 15000), mzdiff = -0.001, noise = 10000
       ),
       bounds = list(
-        min_peakwidth = c(0.5, 4), max_peakwidth = c(5, 45),
+        min_peakwidth = c(0.5, 6), max_peakwidth = c(10, 45),
         # IPO2::optimXCMS() needs the start strictly inside the bounds, so
         # the lower bound sits just below the -0.001 start.
-        mzdiff = c(-0.0015, 0.01), ppm = c(5, 18)
+        mzdiff = c(-0.0015, 0.01), ppm = c(5, 25)
       ),
       alignment = NULL # TODO: density from a QC-tuned MRT/HILIC run
     )

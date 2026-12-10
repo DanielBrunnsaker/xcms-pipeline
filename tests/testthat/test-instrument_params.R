@@ -25,7 +25,7 @@ test_that("get_instrument_params matches case-insensitively", {
 test_that("get_instrument_params falls through to a column-level entry (no polarity split)", {
   result <- get_instrument_params("MRT", "HILIC", "POS")
   expect_false(is.null(result))
-  expect_equal(result$starting_values$ppm, 10)
+  expect_equal(result$starting_values, INSTRUMENT_PARAMS$MRT$HILIC$starting_values)
 
   # Same result regardless of polarity, since HILIC has no polarity split.
   expect_equal(result, get_instrument_params("MRT", "HILIC", "NEG"))

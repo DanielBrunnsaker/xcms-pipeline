@@ -260,6 +260,11 @@ failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`),
 from 2 ltQCs, 2 sQCs, a blank and a flagged QC per batch; writes
 `metadata/signal_check.txt`; use it to set `noise`/`prefilter` in
 `R/instrument_params.R` from the blanks' noise floor, and to see why a batch
-has few detections or why its QCs were flagged). Usage is in each file's header.
+has few detections or why its QCs were flagged),
+`check_alignment.R` (after step 3, from its saved output: whether obiwarp
+brings the same compound to the same RT across the ltQCs, with a verdict on
+whether its settings need tuning, and whether the tuned grouping `bw` and
+`binSize` merge or split features; writes `metadata/alignment_check.txt`).
+Usage is in each file's header.
 
 See `DEVELOPMENT.md` for running the tests.

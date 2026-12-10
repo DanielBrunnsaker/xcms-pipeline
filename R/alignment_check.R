@@ -1,0 +1,304 @@
+# Alignment and grouping diagnostics, for scripts/check_alignment.R.
+#
+# - Alignment: obiwarp runs with fixed default settings (IPO can't tune it
+#   on MRT files; see R/retgroup_optimization.R). This measures on QC files
+#   whether alignment brings the same compound to the same retention time
+#   across the study, and gives a verdict on whether obiwarp needs tuning.
+# - Grouping: whether IPO's tuned peak-density `bw` and `binSize` fit the
+#   data: features holding two peaks from one file (too wide), and compounds
+#   split into two features by files (too narrow, or drift alignment left).
+#
+# All functions here are plain R on vectors and data.frames; the script
+# extracts them from the saved XCMSnExp.
+
+ANCHOR_PPM <- 5 # m/z tolerance: an anchor's peak in a file, merged/split peaks
+ANCHOR_RT_WINDOW_S <- 30 # aligned-RT window for an anchor's peak in a file
+ANCHOR_MIN_DETECT <- 0.8 # anchors: detected in at least this share of QC files
+ANCHOR_COMPETITOR_DETECT <- 0.1 # a nearby feature this common disqualifies an anchor
+ALIGN_TOL_PEAK_WIDTHS <- 0.5 # tolerated residual offset, in median peak widths
+ALIGN_MAX_WORSE_SHARE <- 0.02 # QC files alignment may make worse before "tune"
+MIN_ANCHORS <- 20
+
+#' Pairs of features with the same m/z (within `ppm`) and retention times
+#' within `rt_window` of each other.
+#'
+#' @param mz,rt Per feature.
+#' @return data.frame(a, b): indices into `mz`, a != b, each pair once.
+close_feature_pairs <- function(mz, rt, ppm, rt_window) {
+  o <- order(mz)
+  mz_sorted <- mz[o]
+  last <- findInterval(mz_sorted * (1 + ppm * 1e-6), mz_sorted)
+  n_after <- pmax(last - seq_along(mz_sorted), 0L)
+  a <- rep(seq_along(mz_sorted), n_after)
+  b <- a + sequence(n_after)
+  keep <- abs(rt[o][a] - rt[o][b]) <= rt_window
+  data.frame(a = o[a[keep]], b = o[b[keep]])
+}
+
+#' Anchor compounds for the alignment check: features detected in at least
+#' `min_detect` of the QC files, with no common feature (detected in at
+#' least `competitor_detect` of them) within `ppm` and twice `rt_window`. So
+#' the most intense peak in an anchor's window in a QC file is that
+#' compound, even in a batch the grouping didn't put in the feature.
+#'
+#' @param mz,rt Per feature (`featureDefinitions()` mzmed, rtmed).
+#' @param n_detected Per feature, the number of QC files it was detected in.
+#' @param n_qc Number of QC files.
+#' @return Feature indices.
+select_anchors <- function(mz, rt, n_detected, n_qc, min_detect = ANCHOR_MIN_DETECT,
+                           competitor_detect = ANCHOR_COMPETITOR_DETECT,
+                           ppm = ANCHOR_PPM, rt_window = ANCHOR_RT_WINDOW_S) {
+  common <- which(n_detected >= competitor_detect * n_qc)
+  pairs <- close_feature_pairs(mz[common], rt[common], ppm, 2 * rt_window)
+  crowded <- common[unique(c(pairs$a, pairs$b))]
+  setdiff(which(n_detected >= min_detect * n_qc), crowded)
+}
+
+#' Each anchor's peak in each file: the most intense detected peak within
+#' `ppm` and `rt_window` (aligned RT) of the anchor, whatever feature the
+#' grouping put it in.
+#'
+#' @param anchor_mz,anchor_rt Per anchor.
+#' @param peaks data.frame(file, mz, rt, into): detected peaks, `file` in
+#'   1..n_files.
+#' @param n_files Number of files.
+#' @return Integer matrix, anchors x files, of row indices into `peaks` (NA
+#'   = no peak).
+match_anchor_peaks <- function(anchor_mz, anchor_rt, peaks, n_files,
+                               ppm = ANCHOR_PPM, rt_window = ANCHOR_RT_WINDOW_S) {
+  result <- matrix(NA_integer_, length(anchor_mz), n_files)
+  o <- order(peaks$mz)
+  mz_sorted <- peaks$mz[o]
+  first <- findInterval(anchor_mz * (1 - ppm * 1e-6), mz_sorted, left.open = TRUE) + 1L
+  last <- findInterval(anchor_mz * (1 + ppm * 1e-6), mz_sorted)
+  n <- pmax(last - first + 1L, 0L)
+  anchor <- rep(seq_along(anchor_mz), n)
+  idx <- o[rep(first, n) + sequence(n) - 1L]
+  keep <- abs(peaks$rt[idx] - anchor_rt[anchor]) <= rt_window
+  anchor <- anchor[keep]
+  idx <- idx[keep]
+  # Most intense first, then the first of each anchor x file.
+  ord <- order(anchor, peaks$file[idx], -peaks$into[idx])
+  anchor <- anchor[ord]
+  idx <- idx[ord]
+  best <- !duplicated(cbind(anchor, peaks$file[idx]))
+  result[cbind(anchor[best], peaks$file[idx][best])] <- idx[best]
+  result
+}
+
+#' Raw retention times of peaks from their aligned ones: per file, the
+#' spectrum-level adjustment inverted (xcms adjusts peaks by interpolating
+#' it the other way).
+#'
+#' @param rt Aligned peak retention times.
+#' @param file File index per peak.
+#' @param adjusted,raw Per-file lists of spectrum retention times, aligned
+#'   and raw (`xcms::rtime(bySample = TRUE)`).
+unadjust_rt <- function(rt, file, adjusted, raw) {
+  out <- rep(NA_real_, length(rt))
+  for (f in unique(file)) {
+    i <- which(file == f)
+    out[i] <- stats::approx(adjusted[[f]], raw[[f]], xout = rt[i], rule = 2, ties = mean)$y
+  }
+  out
+}
+
+#' Per anchor, the width of the central 90% of its retention times over the
+#' QC files, raw and aligned.
+#'
+#' @param rt_raw,rt_aligned Matrices, anchors x QC files (NA = not found).
+anchor_rt_spread <- function(rt_raw, rt_aligned) {
+  width <- function(m) {
+    apply(m, 1, function(x) diff(stats::quantile(x, c(0.05, 0.95), na.rm = TRUE, names = FALSE)))
+  }
+  data.frame(raw_s = width(rt_raw), aligned_s = width(rt_aligned))
+}
+
+#' Per QC file, how far its anchors sit from each anchor's median retention
+#' time over the QC files: offset (median signed) and distance (median
+#' absolute), raw and aligned.
+#'
+#' @param rt_raw,rt_aligned Matrices, anchors x QC files (NA = not found).
+file_rt_deviation <- function(rt_raw, rt_aligned) {
+  deviation <- function(m) m - apply(m, 1, stats::median, na.rm = TRUE)
+  per_file <- function(m) apply(m, 2, function(x) if (all(is.na(x))) NA_real_ else stats::median(x, na.rm = TRUE))
+  raw <- deviation(rt_raw)
+  aligned <- deviation(rt_aligned)
+  data.frame(
+    anchors_found = colSums(!is.na(rt_aligned)),
+    raw_offset_s = per_file(raw),
+    aligned_offset_s = per_file(aligned),
+    raw_dev_s = per_file(abs(raw)),
+    aligned_dev_s = per_file(abs(aligned))
+  )
+}
+
+#' Per batch, in injection order: the QC files' typical offsets and
+#' distances, and how many files alignment made worse (`files$worse`).
+#'
+#' @param files `file_rt_deviation()` with batch, injection_order and worse.
+#' @param n_anchors Number of anchors.
+#' @param tol Tolerated offset (s).
+summarise_alignment_by_batch <- function(files, n_anchors, tol) {
+  med <- function(x) if (all(is.na(x))) NA_real_ else stats::median(x, na.rm = TRUE)
+  rows <- lapply(split(files, files$batch), function(b) {
+    data.frame(
+      batch = b$batch[1],
+      first_injection = min(b$injection_order),
+      qc_files = nrow(b),
+      anchors_found_pct = round(100 * med(b$anchors_found) / n_anchors),
+      raw_offset_s = med(b$raw_offset_s),
+      aligned_offset_s = med(b$aligned_offset_s),
+      aligned_dev_s = med(b$aligned_dev_s),
+      files_worse = sum(b$worse, na.rm = TRUE),
+      stringsAsFactors = FALSE
+    )
+  })
+  out <- do.call(rbind, rows)
+  out <- out[order(out$first_injection), , drop = FALSE]
+  out$first_injection <- NULL
+  notes <- cbind(
+    ifelse(!is.na(out$aligned_offset_s) & abs(out$aligned_offset_s) > tol, "still offset", ""),
+    ifelse(out$anchors_found_pct < 50, "few anchors found", "")
+  )
+  out$note <- apply(notes, 1, function(x) paste(x[x != ""], collapse = "; "))
+  rownames(out) <- NULL
+  out
+}
+
+#' The alignment verdict: does obiwarp, with its default settings, bring
+#' compounds within `tol` of each other across the QC files?
+#'
+#' @param spread `anchor_rt_spread()`.
+#' @param files `file_rt_deviation()` with `worse`.
+#' @param batches `summarise_alignment_by_batch()`.
+#' @param peak_width Median peak width (s); `tol` is half of it by default.
+#' @return Report lines; the last starts with "VERDICT:".
+alignment_verdict <- function(spread, files, batches, peak_width,
+                              tol = ALIGN_TOL_PEAK_WIDTHS * peak_width,
+                              max_worse_share = ALIGN_MAX_WORSE_SHARE) {
+  raw <- stats::median(spread$raw_s, na.rm = TRUE)
+  aligned <- stats::median(spread$aligned_s, na.rm = TRUE)
+  offset <- batches$batch[grepl("still offset", batches$note)]
+  n_worse <- sum(files$worse, na.rm = TRUE)
+  worse_share <- n_worse / nrow(files)
+
+  lines <- character(0)
+  if (raw <= peak_width) {
+    lines <- c(lines, "- Drift before alignment was already within a peak width: obiwarp had little to correct.")
+  }
+  problems <- character(0)
+  if (aligned > peak_width) {
+    problems <- c(problems, sprintf(
+      "a compound's RT still spreads over %.1f s across the QC files, more than a peak width (%.1f s)",
+      aligned, peak_width
+    ))
+  }
+  if (aligned > raw) {
+    problems <- c(problems, sprintf("alignment increased the typical spread (%.1f s -> %.1f s)", raw, aligned))
+  }
+  if (length(offset) > 0) {
+    problems <- c(problems, sprintf(
+      "%d batch(es) still offset by more than %.1f s (under-correction): %s",
+      length(offset), tol, paste(offset, collapse = ", ")
+    ))
+  }
+  if (worse_share > max_worse_share) {
+    problems <- c(problems, sprintf(
+      "alignment moved %d of %d QC files (%.0f%%) more than %.1f s further from the rest (over-warping)",
+      n_worse, nrow(files), 100 * worse_share, tol
+    ))
+  }
+  verdict <- if (length(problems) == 0) {
+    "VERDICT: obiwarp's default settings are good enough; no tuning needed."
+  } else {
+    paste0("VERDICT: obiwarp needs attention -- ", paste(problems, collapse = "; "), ".")
+  }
+  c(lines, verdict)
+}
+
+#' Features where a file has two or more detected peaks, and what separates
+#' the two largest: retention time (more than a peak width apart: two
+#' compounds, `bw` too wide), m/z (more than `ppm`: two ions, `binSize` too
+#' wide), or neither (one peak picked twice: peak picking, not grouping).
+#'
+#' @param feature,file,mz,rt,into Per detected peak assigned to a feature.
+#' @param n_features Number of features.
+#' @param peak_width Median peak width (s).
+#' @return One-row data.frame of percentages and median gaps.
+merged_peak_summary <- function(feature, file, mz, rt, into, n_features, peak_width, ppm = ANCHOR_PPM) {
+  o <- order(feature, file, -into)
+  feature <- feature[o]
+  file <- file[o]
+  new_cell <- c(TRUE, feature[-1] != feature[-length(feature)] | file[-1] != file[-length(file)])
+  cell <- cumsum(new_cell)
+  rank <- sequence(tabulate(cell))
+  second <- which(rank == 2)
+  first <- second - 1L
+  rt_gap <- abs(rt[o][second] - rt[o][first])
+  mz_gap <- 1e6 * abs(mz[o][second] - mz[o][first]) / mz[o][first]
+  rt_apart <- rt_gap > peak_width
+  mz_apart <- !rt_apart & mz_gap > ppm
+  pct <- function(x) if (length(x) == 0) 0 else round(100 * mean(x), 1)
+  data.frame(
+    features_pct = round(100 * length(unique(feature[second])) / n_features, 1),
+    cells_pct = round(100 * length(second) / max(cell, 1), 2),
+    rt_apart_pct = pct(rt_apart),
+    mz_apart_pct = pct(mz_apart),
+    picked_twice_pct = pct(!rt_apart & !mz_apart),
+    median_rt_gap_s = if (length(second)) round(stats::median(rt_gap), 1) else NA_real_,
+    median_mz_gap_ppm = if (length(second)) round(stats::median(mz_gap), 1) else NA_real_
+  )
+}
+
+#' Likely split compounds: feature pairs with the same m/z (within `ppm`)
+#' and close retention times, each detected in at least `min_each` of the
+#' QC files and together in at least `min_union`, but rarely in the same
+#' file (at most `max_overlap` of the smaller one's files). One compound
+#' whose files were divided between two features, typically by batch.
+#'
+#' @param mz,rt Per feature.
+#' @param detected_files Per feature, the QC files (1..n_qc) it was
+#'   detected in.
+#' @param n_qc Number of QC files.
+#' @return data.frame(feature_a, feature_b, mz, rt_a, rt_b, qc_files_a,
+#'   qc_files_b, shared), largest combined coverage first.
+find_split_pairs <- function(mz, rt, detected_files, n_qc, ppm = ANCHOR_PPM, rt_window = ANCHOR_RT_WINDOW_S,
+                             min_each = 0.05, min_union = 0.5, max_overlap = 0.1) {
+  n_detected <- lengths(detected_files)
+  eligible <- which(n_detected >= min_each * n_qc)
+  pairs <- close_feature_pairs(mz[eligible], rt[eligible], ppm, rt_window)
+  a <- eligible[pairs$a]
+  b <- eligible[pairs$b]
+  shared <- vapply(seq_along(a), function(k) length(intersect(detected_files[[a[k]]], detected_files[[b[k]]])), integer(1))
+  union <- n_detected[a] + n_detected[b] - shared
+  keep <- union >= min_union * n_qc & shared <= max_overlap * pmin(n_detected[a], n_detected[b])
+  out <- data.frame(
+    feature_a = a[keep], feature_b = b[keep],
+    mz = round(mz[a[keep]], 4), rt_a = round(rt[a[keep]], 1), rt_b = round(rt[b[keep]], 1),
+    qc_files_a = n_detected[a[keep]], qc_files_b = n_detected[b[keep]], shared = shared[keep]
+  )
+  out[order(-(out$qc_files_a + out$qc_files_b)), , drop = FALSE]
+}
+
+#' The batches where a feature was detected in at least half of the batch's
+#' QC files, as "first..last (n)".
+#'
+#' @param detected QC file indices the feature was detected in.
+#' @param qc_batch Batch per QC file.
+#' @param batch_levels Batches in injection order.
+describe_batches <- function(detected, qc_batch, batch_levels) {
+  share <- tabulate(match(qc_batch[detected], batch_levels), length(batch_levels)) /
+    tabulate(match(qc_batch, batch_levels), length(batch_levels))
+  b <- batch_levels[!is.na(share) & share >= 0.5]
+  if (length(b) == 0) {
+    return("none")
+  }
+  if (length(b) == 1) b else sprintf("%s..%s (%d)", b[1], b[length(b)], length(b))
+}
+
+#' m/z width (ppm) of a peak-density bin at `mz`. xcms 4 bins are `binSize`
+#' wide plus `ppm` of the m/z.
+bin_width_ppm <- function(bin_size, ppm, mz) {
+  round(1e6 * bin_size / mz + ppm)
+}
