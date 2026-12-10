@@ -51,6 +51,28 @@ grouping (`bw`, `binSize`), on QCs that are already aligned.
   internal standard spreads in retention time across aligned QCs by more
   than about a peak width, or many files get `shift_flagged`.
 
+### IPO's grouping search starts from the data's peak width (2026-12-10)
+
+IPO (`optimizeRetGroup()`) still tunes `bw` and `binSize`, unchanged except
+where its search starts: `bw` at 0.5-2x the QC peaks' median width and
+`mzwid` at 0.005-0.015 Da (`RETGROUP_BW_FACTORS`, `RETGROUP_MZWID` in
+R/retgroup_optimization.R), instead of IPO's defaults (22-38 s,
+0.015-0.035 Da). IPO moves the range on from there as usual.
+
+- **Why:** on OPTIMA HILIC_POS (6-s peaks) IPO returned `bw` 22 s and
+  `binSize` 0.015 Da, the lower corner of its default range, and
+  `check_alignment.R` found 73% of features with a file contributing two
+  peaks, a median 20 s apart (two compounds per feature). Its defaults are
+  for older HPLC methods.
+- **Rejected:** replacing IPO's search with our own grid search (prefer
+  staying with the published method); fixed values per method.
+- **Watch:** IPO stops at the first round that doesn't raise both its
+  grouping score (GS) and RT score (RCS), and GS counts groups with a peak
+  in every one of ~120 ltQCs. `density_history.csv` and `check_alignment.R`
+  show each round; a returned round at the edge of its range, or many
+  merged or split features in the check, means the search needs more than
+  a better start.
+
 ### QC roles: ltQC across batches, sQC within a batch (2026-12-10)
 
 ltQCs are the same material across the whole study; sQCs are pooled per

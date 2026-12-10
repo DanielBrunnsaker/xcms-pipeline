@@ -205,7 +205,7 @@ output/
     peaks/xdata.rds                 the final XCMSnExp object
     ipo_params.rds, ipo_history.*   tuned centWave parameters (under <batch>/ in batch scope)
     batch_centwave_params.csv       batch scope: every batch's parameters side by side
-    density_params.rds, density_history.rds   tuned peak-density grouping parameters (bw, binSize)
+    density_params.rds, density_history.*     tuned peak-density grouping parameters (bw, binSize); .csv: one row per IPO round
     picked_peaks.rds, *_key.rds     caches (safe to delete; they're recomputed)
 ```
 
@@ -239,7 +239,9 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
   excluded, but if more than 5% of a group's files fail, the run stops: that
   many points to a systematic problem, not bad files.
 - **Grouping**: peak-density `bw` and `binSize` are tuned with IPO on the
-  aligned ltQCs, up to 5 per batch. IPO's score assumes every file is the
+  aligned ltQCs, up to 5 per batch. IPO's search starts at `bw` 0.5-2x the
+  QC peaks' median width and `mzwid` 0.005-0.015 Da rather than its defaults
+  for older HPLC methods (22-38 s, 0.015-0.035 Da). IPO's score assumes every file is the
   same sample: ltQC is the same material across the study, while sQCs are
   pooled per batch and differ between batches (used only as a fallback,
   never mixed with ltQC). Study samples are never used. A group with too few usable QCs gets fixed values previously

@@ -158,3 +158,27 @@ test_that("peak_fingerprint changes when peaks change and has one row per sample
   cp2[1, "into"] <- 1.5
   expect_false(identical(fp, peak_fingerprint(cp2)))
 })
+
+test_that("retgroup_start_ranges scales bw to the peak width", {
+  expect_equal(retgroup_start_ranges(6.2), list(bw = c(3.1, 12.4), mzwid = c(0.005, 0.015)))
+})
+
+test_that("retgroup_history_table has one row per round and marks the returned one", {
+  round_of <- function(bw_range, mz_range, bw, mz, good, bad, rcs) {
+    list(
+      params = list(to_optimize = list(bw = bw_range, mzwid = mz_range)),
+      best_settings = list(bw = bw, mzwid = mz, minfrac = 0.8),
+      target_value = list(good_groups = good, bad_groups = bad, GS = good^2 / bad, RCS = rcs)
+    )
+  }
+  result <- list(
+    round_of(c(22, 38), c(0.015, 0.035), 22, 0.015, 10, 100, 5),
+    round_of(c(14, 30), c(0.007, 0.023), 14, 0.007, 8, 120, 6)
+  )
+  result$best_settings <- result[[1]]$best_settings
+  out <- retgroup_history_table(result)
+  expect_equal(out$round, 1:2)
+  expect_equal(out$bw_from, c(22, 14))
+  expect_equal(out$GS, c(1, 64 / 120))
+  expect_equal(out$returned, c(TRUE, FALSE))
+})

@@ -127,7 +127,7 @@ write_run_info(run_info_path, args, list(
   obiwarp_rtimeDifferenceThreshold = OBIWARP_GAP_THRESHOLD,
   alignment_shift_flag = sprintf("max shift > %g x batch 75th percentile (flag only)", ALIGNMENT_SHIFT_FACTOR),
   alignment_max_failed = sprintf("stop if obiwarp fails for > %g%% of a group's files", 100 * ALIGNMENT_MAX_FAILED_FRACTION),
-  peak_density_tuning = "IPO::optimizeRetGroup(retcorMethod = 'none') on aligned QCs (bw, binSize; minfrac 0.8 for scoring)",
+  peak_density_tuning = sprintf("IPO::optimizeRetGroup(retcorMethod = 'none') on aligned QCs (bw, binSize; minfrac 0.8 for scoring; starting bw %g-%gx median QC peak width, mzwid %g-%g Da)", RETGROUP_BW_FACTORS[1], RETGROUP_BW_FACTORS[2], RETGROUP_MZWID[1], RETGROUP_MZWID[2]),
   correspondence_minFraction = CORRESPONDENCE_MIN_FRACTION,
   blanks_in_correspondence = "NA group: cannot make a feature qualify, still gap-filled",
   workers_default = default_worker_count(),

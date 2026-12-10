@@ -25,7 +25,27 @@ test_that("match_anchor_peaks takes the most intense peak in each file's window"
   )
   hits <- match_anchor_peaks(200, 100, peaks, n_files = 3)
   # File 2's peak is 40 s off; file 3's bigger peak is 10 ppm off.
-  expect_equal(hits, matrix(c(2L, NA, 5L), 1))
+  expect_equal(as.vector(hits), c(2L, NA, 5L))
+  expect_equal(as.vector(attr(hits, "candidates")), c(2L, 0L, 1L))
+  expect_equal(ambiguous_share(hits), 1 / 3)
+})
+
+test_that("the wide lookup measures a batch's m/z offset", {
+  # File 2 reads every anchor 10 ppm high: missed by the strict lookup.
+  anchor_mz <- c(200, 300, 400)
+  peaks <- data.frame(
+    file = rep(1:2, each = 3),
+    mz = c(anchor_mz, anchor_mz * (1 + 10e-6)),
+    rt = rep(c(50, 100, 150), 2),
+    into = 1
+  )
+  strict <- match_anchor_peaks(anchor_mz, c(50, 100, 150), peaks, 2)
+  expect_equal(colSums(!is.na(strict)), c(3, 0))
+  wide <- match_anchor_peaks(anchor_mz, c(50, 100, 150), peaks, 2, WIDE_PPM, WIDE_RT_WINDOW_S)
+  out <- file_wide_offset(wide, peaks, anchor_mz, c(50, 100, 150))
+  expect_equal(out$anchors_found_wide, c(3, 3))
+  expect_equal(out$mz_offset_ppm, c(0, 10), tolerance = 1e-6)
+  expect_equal(out$wide_aligned_offset_s, c(0, 0))
 })
 
 test_that("unadjust_rt inverts each file's adjustment", {
@@ -67,6 +87,15 @@ test_that("a batch left offset is reported as under-correction", {
   out <- finish(alignment_fixture(c_offset_after = 4))
   expect_equal(out$batches$note, c("", "", "still offset"))
   expect_match(tail(out$verdict, 1), "needs attention.*1 batch\\(es\\) still offset.*: C")
+})
+
+test_that("a batch with few anchors found isn't judged as offset", {
+  fx <- alignment_fixture(c_offset_after = 4)
+  fx$files$anchors_found[fx$files$batch == "C"] <- 2
+  out <- finish(fx)
+  expect_equal(out$batches$note, c("", "", "few anchors found"))
+  expect_match(out$verdict[1], "1 batch\\(es\\) can't be judged.*\\(C\\)")
+  expect_false(grepl("still offset", tail(out$verdict, 1)))
 })
 
 test_that("a file alignment made worse is reported as over-warping", {

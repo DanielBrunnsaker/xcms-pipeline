@@ -15,6 +15,10 @@ ANCHOR_PPM <- 5 # m/z tolerance: an anchor's peak in a file, merged/split peaks
 ANCHOR_RT_WINDOW_S <- 30 # aligned-RT window for an anchor's peak in a file
 ANCHOR_MIN_DETECT <- 0.8 # anchors: detected in at least this share of QC files
 ANCHOR_COMPETITOR_DETECT <- 0.1 # a nearby feature this common disqualifies an anchor
+ANCHOR_MAX_AMBIGUOUS <- 0.1 # drop anchors with 2+ peaks in the window in more files
+WIDE_PPM <- 30 # wide lookup, to tell m/z offsets from RT offsets
+WIDE_RT_WINDOW_S <- 60
+MZ_OFF_PPM <- 3 # a batch whose anchors are off by more is noted "m/z off"
 ALIGN_TOL_PEAK_WIDTHS <- 0.5 # tolerated residual offset, in median peak widths
 ALIGN_MAX_WORSE_SHARE <- 0.02 # QC files alignment may make worse before "tune"
 MIN_ANCHORS <- 20
@@ -63,10 +67,12 @@ select_anchors <- function(mz, rt, n_detected, n_qc, min_detect = ANCHOR_MIN_DET
 #'   1..n_files.
 #' @param n_files Number of files.
 #' @return Integer matrix, anchors x files, of row indices into `peaks` (NA
-#'   = no peak).
+#'   = no peak), with attribute "candidates": the number of peaks in each
+#'   window (2+ = ambiguous: two compounds, or one the grouping merged).
 match_anchor_peaks <- function(anchor_mz, anchor_rt, peaks, n_files,
                                ppm = ANCHOR_PPM, rt_window = ANCHOR_RT_WINDOW_S) {
   result <- matrix(NA_integer_, length(anchor_mz), n_files)
+  candidates <- matrix(0L, length(anchor_mz), n_files)
   o <- order(peaks$mz)
   mz_sorted <- peaks$mz[o]
   first <- findInterval(anchor_mz * (1 - ppm * 1e-6), mz_sorted, left.open = TRUE) + 1L
@@ -81,9 +87,39 @@ match_anchor_peaks <- function(anchor_mz, anchor_rt, peaks, n_files,
   ord <- order(anchor, peaks$file[idx], -peaks$into[idx])
   anchor <- anchor[ord]
   idx <- idx[ord]
-  best <- !duplicated(cbind(anchor, peaks$file[idx]))
-  result[cbind(anchor[best], peaks$file[idx][best])] <- idx[best]
+  cell <- cbind(anchor, peaks$file[idx])
+  best <- !duplicated(cell)
+  result[cell[best, , drop = FALSE]] <- idx[best]
+  counts <- tabulate((cell[, 2] - 1L) * length(anchor_mz) + cell[, 1], length(candidates))
+  candidates[] <- counts
+  attr(result, "candidates") <- candidates
   result
+}
+
+#' Share of files where an anchor's window holds 2+ peaks.
+#'
+#' @param hits `match_anchor_peaks()`.
+ambiguous_share <- function(hits) {
+  rowMeans(attr(hits, "candidates") >= 2)
+}
+
+#' Per file, from a wide lookup: how far the anchors' peaks sit from the
+#' anchors' own m/z (ppm) and aligned RT (s), as medians. A batch whose
+#' anchors are missing from the strict lookup but found here is off in m/z
+#' (mass calibration) or in RT (alignment).
+#'
+#' @param hits `match_anchor_peaks()` with WIDE_PPM and WIDE_RT_WINDOW_S.
+#' @param peaks The same `peaks`.
+#' @param anchor_mz,anchor_rt Per anchor.
+file_wide_offset <- function(hits, peaks, anchor_mz, anchor_rt) {
+  per_file <- function(m) apply(m, 2, function(x) if (all(is.na(x))) NA_real_ else stats::median(x, na.rm = TRUE))
+  mz <- matrix(peaks$mz[hits], nrow(hits))
+  rt <- matrix(peaks$rt[hits], nrow(hits))
+  data.frame(
+    anchors_found_wide = colSums(!is.na(hits)),
+    mz_offset_ppm = per_file(1e6 * (mz - anchor_mz) / anchor_mz),
+    wide_aligned_offset_s = per_file(rt - anchor_rt)
+  )
 }
 
 #' Raw retention times of peaks from their aligned ones: per file, the
@@ -151,15 +187,25 @@ summarise_alignment_by_batch <- function(files, n_anchors, tol) {
       aligned_offset_s = med(b$aligned_offset_s),
       aligned_dev_s = med(b$aligned_dev_s),
       files_worse = sum(b$worse, na.rm = TRUE),
+      anchors_found_wide_pct = if (is.null(b$anchors_found_wide)) NA_real_ else round(100 * med(b$anchors_found_wide) / n_anchors),
+      mz_offset_ppm = if (is.null(b$mz_offset_ppm)) NA_real_ else med(b$mz_offset_ppm),
+      wide_aligned_offset_s = if (is.null(b$wide_aligned_offset_s)) NA_real_ else med(b$wide_aligned_offset_s),
       stringsAsFactors = FALSE
     )
   })
   out <- do.call(rbind, rows)
   out <- out[order(out$first_injection), , drop = FALSE]
   out$first_injection <- NULL
+  if (all(is.na(out$anchors_found_wide_pct))) {
+    out[c("anchors_found_wide_pct", "mz_offset_ppm", "wide_aligned_offset_s")] <- NULL
+  }
+  few <- out$anchors_found_pct < 50
+  # A few-anchor batch's offset rests on a handful of compounds: noted as
+  # few anchors, not as still offset.
   notes <- cbind(
-    ifelse(!is.na(out$aligned_offset_s) & abs(out$aligned_offset_s) > tol, "still offset", ""),
-    ifelse(out$anchors_found_pct < 50, "few anchors found", "")
+    ifelse(!few & !is.na(out$aligned_offset_s) & abs(out$aligned_offset_s) > tol, "still offset", ""),
+    ifelse(few, "few anchors found", ""),
+    if (is.null(out$mz_offset_ppm)) "" else ifelse(!is.na(out$mz_offset_ppm) & abs(out$mz_offset_ppm) > MZ_OFF_PPM, "m/z off", "")
   )
   out$note <- apply(notes, 1, function(x) paste(x[x != ""], collapse = "; "))
   rownames(out) <- NULL
@@ -180,12 +226,19 @@ alignment_verdict <- function(spread, files, batches, peak_width,
   raw <- stats::median(spread$raw_s, na.rm = TRUE)
   aligned <- stats::median(spread$aligned_s, na.rm = TRUE)
   offset <- batches$batch[grepl("still offset", batches$note)]
+  few <- batches$batch[grepl("few anchors", batches$note)]
   n_worse <- sum(files$worse, na.rm = TRUE)
   worse_share <- n_worse / nrow(files)
 
   lines <- character(0)
   if (raw <= peak_width) {
     lines <- c(lines, "- Drift before alignment was already within a peak width: obiwarp had little to correct.")
+  }
+  if (length(few) > 0) {
+    lines <- c(lines, sprintf(
+      "- %d batch(es) can't be judged: fewer than half the anchors found (%s). mz_offset_ppm and wide_aligned_offset_s show whether they're off in m/z (mass calibration) or RT.",
+      length(few), paste(few, collapse = ", ")
+    ))
   }
   problems <- character(0)
   if (aligned > peak_width) {

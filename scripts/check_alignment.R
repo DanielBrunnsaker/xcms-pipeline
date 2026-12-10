@@ -18,6 +18,7 @@
 suppressPackageStartupMessages(library(xcms))
 source("R/sample_sheet.R")
 source("R/alignment_check.R")
+source("R/retgroup_optimization.R")
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1) {
@@ -120,21 +121,25 @@ for (group_name in groups) {
 
   # --- Alignment --------------------------------------------------------
   message("Checking alignment on anchor compounds...")
-  anchors <- select_anchors(fd$mzmed, fd$rtmed, lengths(detected_files), n_qc)
+  candidates <- select_anchors(fd$mzmed, fd$rtmed, lengths(detected_files), n_qc)
+  qc_peaks <- data.frame(
+    file = qc_pos[in_qc], mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], into = cp[in_qc, "into"]
+  )
+  hits <- match_anchor_peaks(fd$mzmed[candidates], fd$rtmed[candidates], qc_peaks, n_qc)
+  clear <- ambiguous_share(hits) <= ANCHOR_MAX_AMBIGUOUS
+  anchors <- candidates[clear]
+  hits <- hits[clear, , drop = FALSE]
   lines <- c(
     lines, "", "-- Alignment (obiwarp, fixed settings) --",
     sprintf(
-      "Anchor compounds: %d (features detected in >= %.0f%% of the %s files, no other common feature within %g ppm and %g s).",
-      length(anchors), 100 * ANCHOR_MIN_DETECT, qc_type, ANCHOR_PPM, 2 * ANCHOR_RT_WINDOW_S
+      "Anchor compounds: %d (features detected in >= %.0f%% of the %s files, no other common feature within %g ppm and %g s; %d more dropped as ambiguous: 2+ peaks in the window in > %.0f%% of files).",
+      length(anchors), 100 * ANCHOR_MIN_DETECT, qc_type, ANCHOR_PPM, 2 * ANCHOR_RT_WINDOW_S,
+      sum(!clear), 100 * ANCHOR_MAX_AMBIGUOUS
     )
   )
   if (length(anchors) < MIN_ANCHORS) {
     lines <- c(lines, sprintf("Fewer than %d anchors: too few to judge alignment; skipped.", MIN_ANCHORS))
   } else {
-    qc_peaks <- data.frame(
-      file = qc_pos[in_qc], mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], into = cp[in_qc, "into"]
-    )
-    hits <- match_anchor_peaks(fd$mzmed[anchors], fd$rtmed[anchors], qc_peaks, n_qc)
     rt_aligned <- matrix(qc_peaks$rt[hits], nrow(hits))
     found <- which(!is.na(hits))
     rt_raw <- matrix(NA_real_, nrow(hits), ncol(hits))
@@ -145,11 +150,15 @@ for (group_name in groups) {
     )
 
     spread <- anchor_rt_spread(rt_raw, rt_aligned)
+    wide_hits <- match_anchor_peaks(fd$mzmed[anchors], fd$rtmed[anchors], qc_peaks, n_qc, WIDE_PPM, WIDE_RT_WINDOW_S)
     qc_files <- cbind(
       files[qc_idx, c("sample_label", "batch", "injection_order")],
-      file_rt_deviation(rt_raw, rt_aligned)
+      file_rt_deviation(rt_raw, rt_aligned),
+      file_wide_offset(wide_hits, qc_peaks, fd$mzmed[anchors], fd$rtmed[anchors])
     )
-    qc_files$worse <- qc_files$aligned_dev_s > qc_files$raw_dev_s + tol
+    # Judged only where at least half the anchors were found.
+    judged <- qc_files$anchors_found >= 0.5 * length(anchors)
+    qc_files$worse <- judged & qc_files$aligned_dev_s > qc_files$raw_dev_s + tol
     log_path <- file.path(group_dir, "alignment_log.csv")
     if (file.exists(log_path)) {
       align_log <- utils::read.csv(log_path, stringsAsFactors = FALSE)
@@ -158,7 +167,8 @@ for (group_name in groups) {
     batches <- summarise_alignment_by_batch(qc_files, length(anchors), tol)
     q90 <- function(x) stats::quantile(x, 0.9, na.rm = TRUE, names = FALSE)
 
-    worst <- qc_files[order(-qc_files$aligned_dev_s), , drop = FALSE][seq_len(min(10, n_qc)), , drop = FALSE]
+    judged_files <- qc_files[judged, , drop = FALSE]
+    worst <- judged_files[order(-judged_files$aligned_dev_s), , drop = FALSE][seq_len(min(10, nrow(judged_files))), , drop = FALSE]
     num_cols <- vapply(qc_files, is.numeric, logical(1)) & names(qc_files) != "injection_order"
     qc_files[num_cols] <- lapply(qc_files[num_cols], round, 2)
     worst[num_cols] <- lapply(worst[num_cols], round, 2)
@@ -177,7 +187,7 @@ for (group_name in groups) {
         tol, sum(qc_files$worse, na.rm = TRUE), n_qc
       ),
       "", "Per batch, in injection order:", as_table(batches),
-      "", sprintf("%s files furthest off after alignment (top %d):", qc_type, nrow(worst)), as_table(worst),
+      "", sprintf("%s files furthest off after alignment (top %d, of files with at least half the anchors found):", qc_type, nrow(worst)), as_table(worst),
       "", alignment_verdict(spread, qc_files, batches, peak_width)
     )
     all_files[[group_name]] <- cbind(group = group_name, qc_files)
@@ -222,6 +232,17 @@ for (group_name in groups) {
     lines <- c(lines, as_table(utils::head(splits, 15)))
     all_splits[[group_name]] <- cbind(group = group_name, splits)
   }
+  history_path <- file.path(group_dir, "density_history.rds")
+  if (file.exists(history_path)) {
+    rounds <- retgroup_history_table(readRDS(history_path))
+    num <- vapply(rounds, is.double, logical(1))
+    rounds[num] <- lapply(rounds[num], signif, 4)
+    lines <- c(
+      lines, "",
+      "IPO's grouping search, per round (it stops at the first round that doesn't raise both GS and RCS, and returns the round before: 'returned'):",
+      as_table(rounds)
+    )
+  }
   rm(xdata, cp)
   gc()
 }
@@ -239,8 +260,12 @@ lines <- c(
   "  alignment. 'still offset' (over half a peak width after): obiwarp under-corrects that batch.",
   "- files_worse / worse: QC files alignment moved over half a peak width further from the rest:",
   "  over-warping. max_shift_s is from alignment_log.csv.",
-  "- anchors_found_pct below 50: few anchors seen in that batch (low signal, or alignment more than",
-  "  30 s off). Its offsets rest on fewer compounds.",
+  "  Anchors with 2+ peaks in the window in many files are dropped: two compounds there, or two the",
+  "  grouping merged into one feature, would make the RT jump between them.",
+  "- anchors_found_pct below 50: few anchors seen in that batch, so it isn't judged. The wide lookup",
+  "  (30 ppm, 60 s) says why: anchors_found_wide_pct high with mz_offset_ppm far from 0 means the",
+  "  batch's m/z is off (mass calibration, 'm/z off'); with wide_aligned_offset_s large, its RT is",
+  "  more than 30 s off; low in both, the compounds aren't there (low signal, or different material).",
   "- VERDICT: tuning is needed if, after alignment, compounds still spread over more than a peak",
   "  width, the spread grew, any batch is still offset, or more than 2% of QC files got worse.",
   "- bw: the RT bandwidth of peak-density grouping. One compound's peaks spread over more than about",
@@ -251,7 +276,10 @@ lines <- c(
   "  Picked twice: one peak split by peak picking, not grouping.",
   "- Split compounds: same m/z and nearby RT, but detected in different QC files. If batches_a and",
   "  batches_b are different batch ranges, drift divided the compound: alignment under-corrects or",
-  "  bw is too narrow for what alignment leaves."
+  "  bw is too narrow for what alignment leaves.",
+  "- IPO rounds: GS = good groups^2 / bad groups, where a good group has exactly one peak in every",
+  "  tuning file; RCS rises as groups get tighter in RT. A returned round at the edge of its range",
+  "  means the search stopped there, not that it found an optimum."
 )
 
 out_dir <- file.path(folder, "metadata")
