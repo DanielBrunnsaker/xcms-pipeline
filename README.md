@@ -93,7 +93,7 @@ before it.
 | `ipo_scope` | `global` | `global`: one centWave tuning per group. `batch`: one per batch. |
 | `ipo_subset_size` | `4` | Number of QC files (or batches) IPO2 tunes on. |
 | `ipo_fresh` | `false` | `true` ignores every cache and checkpoint and starts over. |
-| `retgroup_qc_type` | `auto` | QC type used to tune peak grouping: `auto` (sQC, else ltQC), or prefer `sQC` or `ltQC`. With fewer than 2 usable of both, the fixed `density` values in `R/instrument_params.R` are used. |
+| `retgroup_qc_type` | `auto` | QC type used to tune peak grouping: `auto` (ltQC, else sQC), or prefer `sQC` or `ltQC`. ltQC first because it's the same material across the study; sQCs are pooled per batch. With fewer than 2 usable of both, the fixed `density` values in `R/instrument_params.R` are used. |
 | `center_sample` | `qc` | Obiwarp reference: `qc` picks the non-flagged QC nearest the median injection order; `middle` uses xcms's positional default. |
 | `injection_check` | `exclude` | `exclude` drops failed injections; `flag` keeps them (but never as the alignment reference); `stop` writes the check and stops before alignment. |
 
@@ -171,15 +171,15 @@ for every flagged QC.
 | Core count | The `XCMS_PIPELINE_CORES` environment variable (caps every step) |
 
 To fill in `alignment$density`, copy the tuned values from a good run of
-the same method (one tuned on sQC across many batches):
+the same method (one tuned on ltQC across many batches):
 
 ```
 sudo docker run --rm -v /path/to/data:/data xcms-pipeline Rscript -e '
   dput(readRDS("/data/output/RP_POS/density_params.rds"))'
 ```
 
-Until it's filled in, a group with fewer than 2 usable sQC and fewer than 2
-usable ltQC stops after alignment. The other groups still run.
+Until it's filled in, a group with fewer than 2 usable ltQC and fewer than 2
+usable sQC stops after alignment. The other groups still run.
 
 Every run records these settings in `run_info_<timestamp>.txt`. Changing a
 threshold doesn't invalidate the peak-picking caches, so a rerun is cheap.
@@ -239,9 +239,10 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
   excluded, but if more than 5% of a group's files fail, the run stops: that
   many points to a systematic problem, not bad files.
 - **Grouping**: peak-density `bw` and `binSize` are tuned with IPO on the
-  aligned QCs, up to 5 of one type per batch. IPO's score assumes every file
-  is the same sample, so sQC and ltQC are never mixed and study samples are
-  never used. A group with too few usable QCs gets fixed values previously
+  aligned ltQCs, up to 5 per batch. IPO's score assumes every file is the
+  same sample: ltQC is the same material across the study, while sQCs are
+  pooled per batch and differ between batches (used only as a fallback,
+  never mixed with ltQC). Study samples are never used. A group with too few usable QCs gets fixed values previously
   tuned for the same method.
 - **Blanks** go through alignment and gap filling but can't make a feature
   on their own: a feature must be present in ≥ 20% of the files of some
@@ -254,7 +255,11 @@ Each group folder also gets a copy of the run_info file and the sheet snapshot.
 One-off diagnostics and migrations for output from older pipeline versions:
 `fix_sample_labels.R`, `relabel_feature_table.R`, `check_file_health.R`,
 `check_scan_gaps.R` (scan-time gaps in the QCs that
-failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`). Usage is in
-each file's header.
+failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`),
+`check_signal.R` (noise floor per method, and signal and noise per batch,
+from 2 ltQCs (else sQCs), a blank and a flagged QC per batch; writes
+`metadata/signal_check.txt`; use it to set `noise`/`prefilter` in
+`R/instrument_params.R` from the blanks' noise floor, and to see why a batch
+has few detections or why its QCs were flagged). Usage is in each file's header.
 
 See `DEVELOPMENT.md` for running the tests.

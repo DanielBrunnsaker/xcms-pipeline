@@ -51,6 +51,41 @@ grouping (`bw`, `binSize`), on QCs that are already aligned.
   internal standard spreads in retention time across aligned QCs by more
   than about a peak width, or many files get `shift_flagged`.
 
+### QC roles: ltQC across batches, sQC within a batch (2026-12-10)
+
+ltQCs are the same material across the whole study; sQCs are pooled per
+batch, so they differ between batches.
+
+- **Grouping tuning** (`bw`, `binSize`) uses ltQC first, sQC only as a
+  fallback: IPO's grouping score assumes every file is the same sample.
+- **Signal check** compares ltQC signal between batches, for the same reason.
+- **Unchanged, sQC first:** the IPO2 centWave subset (its score is per file,
+  so the material doesn't need to match between files, and a batch pool is
+  closest to the study samples), and the alignment reference (obiwarp aligns
+  every file to one profile; a pool is the most representative one).
+- **Unchanged:** the failed-injection check and the QC flags, which compare
+  each file with its own batch.
+
+### centWave intensity cutoffs are set per method, not tuned by IPO2 (2026-12-10)
+
+IPO2 tunes `min_peakwidth`, `max_peakwidth`, `ppm` and `mzdiff`. `noise`,
+`prefilter` and `snthresh` are fixed per method in `R/instrument_params.R`,
+set from the noise floor that `scripts/check_signal.R` reports.
+
+- **Why:** IPO's score (`IPO2:::calcPPS()`) rewards peaks with a 13C isotope
+  and penalises peaks that should have one but don't. "Should" is judged
+  against the mean of the weakest 3% of picked peaks, which moves when the
+  intensity cutoffs move, so scores at different cutoffs aren't comparable.
+  The score also doesn't measure what the cutoffs trade off (weak real
+  peaks against noise peaks), and IPO2 tunes on pooled QCs from mostly
+  normal batches, while the cutoffs cost most in low-sensitivity batches.
+  Peaks lost at picking can't come back (gap filling only fills existing
+  features); extra noise peaks are removed by later filters. So the cutoffs
+  should err low.
+- **Rejected:** adding them to IPO2's search (also 7 dimensions instead of 4
+  for Nelder-Mead on a noisy, step-like objective).
+- **Revisit if** a better-founded score for intensity cutoffs turns up.
+
 ## Known rough edges
 
 - `IPO::optimizeRetGroup()` (peak-density grouping optimization, run with

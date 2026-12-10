@@ -14,8 +14,10 @@
 #   sample", which only measures grouping quality on repeated injections of
 #   one sample. A group with too few usable QCs gets the method's fixed
 #   values from R/instrument_params.R instead (no tuning on study samples).
-# - sQC and ltQC are never pooled: they're different matrices, each
-#   consistent with itself but not with each other.
+# - ltQC first: it's the same material across the whole study. sQCs are
+#   pooled per batch, so they differ between batches, and IPO's score would
+#   count compounds missing from some batches' pools as grouping errors.
+#   sQC only as a fallback, and never pooled with ltQC.
 # - `minfrac` is fixed at 0.8 for the search's scoring only; the final table
 #   uses correspond_and_fill()'s minFraction = 0.2. Only bw and binSize are
 #   adopted.
@@ -49,8 +51,8 @@ report_qc_batch_coverage <- function(group_sheet) {
 }
 
 #' Pick the QC files for the grouping search: the first QC type with at
-#' least `min_qc` non-flagged files, in the order `qc_type` (if forced), sQC,
-#' ltQC, then up to `n_per_batch` per batch spread across injection order.
+#' least `min_qc` non-flagged files, in the order `qc_type` (if forced), ltQC,
+#' sQC, then up to `n_per_batch` per batch spread across injection order.
 #' Batches without that type simply aren't represented. Every search
 #' evaluation regroups all files passed in, so subsampling keeps a large
 #' study's cost down while still covering every batch.
@@ -92,7 +94,7 @@ select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order
     forced_type <- canonical[[key]]
   }
 
-  for (type in unique(c(forced_type, "sQC", "ltQC"))) {
+  for (type in unique(c(forced_type, "ltQC", "sQC"))) {
     idx <- which(sample_types == type & !qc_flagged)
     if (length(idx) >= min_qc) {
       return(list(idx = spread_per_batch(idx), type = type, forced = identical(type, forced_type)))
@@ -222,9 +224,9 @@ run_density_optimization <- function(xdata, out_dir, sample_types, batches = NUL
       qc_type, min_qc, qc_type, qc_selection$type
     ))
   }
-  if (qc_selection$type == "ltQC" && is.null(qc_type)) {
+  if (qc_selection$type == "sQC" && is.null(qc_type)) {
     message(sprintf(
-      "Fewer than %d non-flagged sQC files; using ltQC instead (not pooled with sQC) for grouping optimization.",
+      "WARNING: fewer than %d non-flagged ltQC files; tuning grouping on sQC instead. sQCs are pooled per batch, so they differ between batches and the tuning is less reliable.",
       min_qc
     ))
   }

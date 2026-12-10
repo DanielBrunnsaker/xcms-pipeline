@@ -12,8 +12,8 @@
 #                       batch: one per batch
 #   ipo_subset_size     files (or batches) IPO2 searches on, default 4
 #   ipo_fresh           true: ignore all caches/checkpoints; default false
-#   retgroup_qc_type    QC type for tuning peak grouping: auto (default, sQC
-#                       then ltQC), sQC or ltQC
+#   retgroup_qc_type    QC type for tuning peak grouping: auto (default, ltQC
+#                       then sQC), sQC or ltQC
 #   center_sample       qc (default): non-flagged QC nearest the median
 #                       injection order; middle: xcms's positional default
 #   injection_check     what to do with failed injections (R/injection_check.R):
