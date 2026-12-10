@@ -146,3 +146,45 @@ test_that("bin_width_ppm adds the fixed and m/z-relative parts", {
   expect_equal(bin_width_ppm(0.01, 0, c(100, 1000)), c(100, 10))
   expect_equal(bin_width_ppm(0.001, 5, 100), 15)
 })
+
+test_that("alignment that spreads many compounds further fails the verdict", {
+  fx <- alignment_fixture(c_offset_after = 0)
+  # A third of the compounds end up spread over 6 s more after alignment.
+  fx$spread$aligned_s[1:10] <- fx$spread$raw_s[1:10] + 6
+  out <- finish(fx)
+  expect_match(tail(out$verdict, 1), "spread 33% of compounds .* further")
+})
+
+test_that("spread_by_rt_region shows where alignment hurts", {
+  spread <- data.frame(raw_s = c(1, 1, 1, 1), aligned_s = c(0.5, 0.5, 4, 1))
+  out <- spread_by_rt_region(c(10, 20, 40, 50), spread, tol = 1)
+  expect_equal(out$rt_from, c(0, 30))
+  expect_equal(out$anchors, c(2, 2))
+  expect_equal(out$worse_pct, c(0, 50))
+})
+
+test_that("split_pair_rt_gaps tells alignment-made splits from real shifts", {
+  # Features 1 and 2: same raw RT, 3.5 s apart after alignment. Features 3
+  # and 4: 2 s apart before and after.
+  peak_feature <- c(1, 1, 2, 2, 3, 3, 4, 4)
+  rt_raw <- c(170, 170, 170, 170, 300, 300, 302, 302)
+  rt_aligned <- c(170, 170, 173.5, 173.5, 300, 300, 302, 302)
+  out <- split_pair_rt_gaps(c(1, 3), c(2, 4), peak_feature, rt_aligned, rt_raw)
+  expect_equal(out$cause, c("alignment", "before alignment"))
+  expect_equal(out$rt_gap_aligned_s, c(3.5, 2))
+  expect_equal(out$rt_gap_raw_s, c(0, 2))
+})
+
+test_that("bw_trials: a narrow bw splits a shifted compound, a wider one rejoins it", {
+  skip_if_not_installed("xcms")
+  set.seed(4)
+  n <- 20
+  # Compound A is 2 s later in files 11-20; B is stable.
+  peaks <- do.call(rbind, lapply(seq_len(n), function(f) rbind(
+    c(mz = 600.4512, rt = 280 + if (f > 10) 2 else 0, sample = f, into = 1e5),
+    c(mz = 250.1234, rt = 150 + rnorm(1, 0, 0.05), sample = f, into = 1e5)
+  )))
+  out <- bw_trials(peaks, n, c(0.25, 2), bin_size = 0.01, bin_ppm = 0, peak_width = 3)
+  expect_equal(out$split_pairs, c(1L, 0L))
+  expect_equal(out$merged_rt_apart_cells_pct, c(0, 0))
+})

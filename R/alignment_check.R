@@ -21,6 +21,9 @@ WIDE_RT_WINDOW_S <- 60
 MZ_OFF_PPM <- 3 # a batch whose anchors are off by more is noted "m/z off"
 ALIGN_TOL_PEAK_WIDTHS <- 0.5 # tolerated residual offset, in median peak widths
 ALIGN_MAX_WORSE_SHARE <- 0.02 # QC files alignment may make worse before "tune"
+ALIGN_MAX_WORSE_ANCHOR_SHARE <- 0.05 # anchors alignment may spread further before "tune"
+RT_REGION_S <- 30 # width of the RT regions in the per-region view
+BW_TRIAL_FACTORS <- c(0.1, 0.2, 0.35, 0.5, 0.75, 1) # bw values to try, x median peak width
 MIN_ANCHORS <- 20
 
 #' Pairs of features with the same m/z (within `ppm`) and retention times
@@ -219,10 +222,14 @@ summarise_alignment_by_batch <- function(files, n_anchors, tol) {
 #' @param files `file_rt_deviation()` with `worse`.
 #' @param batches `summarise_alignment_by_batch()`.
 #' @param peak_width Median peak width (s); `tol` is half of it by default.
+#' @param max_worse_anchor_share Share of anchors whose spread alignment may
+#'   grow by more than `tol` (local over-warping: a problem in one RT region
+#'   that the per-batch and per-file medians hide).
 #' @return Report lines; the last starts with "VERDICT:".
 alignment_verdict <- function(spread, files, batches, peak_width,
                               tol = ALIGN_TOL_PEAK_WIDTHS * peak_width,
-                              max_worse_share = ALIGN_MAX_WORSE_SHARE) {
+                              max_worse_share = ALIGN_MAX_WORSE_SHARE,
+                              max_worse_anchor_share = ALIGN_MAX_WORSE_ANCHOR_SHARE) {
   raw <- stats::median(spread$raw_s, na.rm = TRUE)
   aligned <- stats::median(spread$aligned_s, na.rm = TRUE)
   offset <- batches$batch[grepl("still offset", batches$note)]
@@ -254,6 +261,13 @@ alignment_verdict <- function(spread, files, batches, peak_width,
     problems <- c(problems, sprintf(
       "%d batch(es) still offset by more than %.1f s (under-correction): %s",
       length(offset), tol, paste(offset, collapse = ", ")
+    ))
+  }
+  worse_anchors <- mean(spread$aligned_s > spread$raw_s + tol, na.rm = TRUE)
+  if (!is.na(worse_anchors) && worse_anchors > max_worse_anchor_share) {
+    problems <- c(problems, sprintf(
+      "alignment spread %.0f%% of compounds more than %.1f s further than before (over-warping in places; see the RT regions)",
+      100 * worse_anchors, tol
     ))
   }
   if (worse_share > max_worse_share) {
@@ -354,4 +368,87 @@ describe_batches <- function(detected, qc_batch, batch_levels) {
 #' wide plus `ppm` of the m/z.
 bin_width_ppm <- function(bin_size, ppm, mz) {
   round(1e6 * bin_size / mz + ppm)
+}
+
+#' Where in the run alignment helps or hurts: anchors binned by their median
+#' RT, with the median spread before and after alignment, and the share whose
+#' spread alignment grew by more than `tol`.
+#'
+#' @param anchor_rt Per anchor, its median aligned RT.
+#' @param spread `anchor_rt_spread()`.
+#' @param tol Tolerated growth (s).
+spread_by_rt_region <- function(anchor_rt, spread, tol, width = RT_REGION_S) {
+  bin <- floor(anchor_rt / width)
+  rows <- lapply(split(seq_along(anchor_rt), bin), function(i) {
+    data.frame(
+      rt_from = bin[i[1]] * width, rt_to = (bin[i[1]] + 1) * width, anchors = length(i),
+      raw_spread_s = round(stats::median(spread$raw_s[i], na.rm = TRUE), 2),
+      aligned_spread_s = round(stats::median(spread$aligned_s[i], na.rm = TRUE), 2),
+      worse_pct = round(100 * mean(spread$aligned_s[i] > spread$raw_s[i] + tol, na.rm = TRUE))
+    )
+  })
+  out <- do.call(rbind, rows)
+  out <- out[order(out$rt_from), , drop = FALSE]
+  rownames(out) <- NULL
+  out
+}
+
+#' Per split pair, the gap between its two features' median RTs before
+#' (raw) and after alignment. Halves that sat together before alignment (raw
+#' gap under half the aligned gap) were split by alignment; otherwise they
+#' were apart already and alignment didn't bring them together.
+#'
+#' @param feature_a,feature_b Feature indices per pair.
+#' @param peak_feature,rt_aligned,rt_raw Per QC peak of those features.
+split_pair_rt_gaps <- function(feature_a, feature_b, peak_feature, rt_aligned, rt_raw) {
+  aligned <- tapply(rt_aligned, peak_feature, stats::median)
+  raw <- tapply(rt_raw, peak_feature, stats::median)
+  a <- as.character(feature_a)
+  b <- as.character(feature_b)
+  aligned_gap <- unname(abs(aligned[a] - aligned[b]))
+  raw_gap <- unname(abs(raw[a] - raw[b]))
+  data.frame(
+    rt_gap_raw_s = round(raw_gap, 1),
+    rt_gap_aligned_s = round(aligned_gap, 1),
+    cause = ifelse(raw_gap < aligned_gap / 2, "alignment", "before alignment"),
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Regroup the QC peaks at other bw values, keeping the m/z bin in use, and
+#' count for each: compounds split between features (find_split_pairs())
+#' and feature x file cells with two peaks more than a peak width apart
+#' (two compounds merged). The trade-off behind the bw in use.
+#'
+#' @param peaks Matrix with mz, rt, sample (1..n_qc), into: detected QC peaks.
+#' @param n_qc Number of QC files.
+#' @param bws bw values to try.
+#' @param bin_size,bin_ppm The m/z bin in use.
+#' @param peak_width Median peak width (s).
+#' @param min_fraction Features need peaks in this share of the QC files
+#'   (the pipeline's correspondence value).
+bw_trials <- function(peaks, n_qc, bws, bin_size, bin_ppm, peak_width, min_fraction = 0.2) {
+  rows <- lapply(bws, function(bw) {
+    features <- xcms::do_groupChromPeaks_density(
+      peaks[, c("mz", "rt", "sample"), drop = FALSE], sampleGroups = rep("QC", n_qc), bw = bw,
+      minFraction = min_fraction, binSize = bin_size, ppm = bin_ppm
+    )
+    idx <- if (nrow(features) == 0) list() else features$peakidx
+    detected <- lapply(idx, function(i) unique(peaks[i, "sample"]))
+    splits <- find_split_pairs(features$mzmed, features$rtmed, detected, n_qc)
+    pk <- unlist(idx)
+    merged <- merged_peak_summary(
+      rep(seq_along(idx), lengths(idx)), peaks[pk, "sample"], peaks[pk, "mz"], peaks[pk, "rt"], peaks[pk, "into"],
+      max(length(idx), 1), peak_width
+    )
+    data.frame(
+      bw = bw,
+      features = length(idx),
+      common_features = sum(lengths(detected) >= 0.5 * n_qc),
+      split_pairs = nrow(splits),
+      merged_rt_apart_cells_pct = round(merged$cells_pct * merged$rt_apart_pct / 100, 3),
+      double_cells_pct = merged$cells_pct
+    )
+  })
+  do.call(rbind, rows)
 }

@@ -119,6 +119,9 @@ for (group_name in groups) {
     )
   )
 
+  rt_adjusted_list <- xcms::rtime(xdata, adjusted = TRUE, bySample = TRUE)
+  rt_raw_list <- xcms::rtime(xdata, adjusted = FALSE, bySample = TRUE)
+
   # --- Alignment --------------------------------------------------------
   message("Checking alignment on anchor compounds...")
   candidates <- select_anchors(fd$mzmed, fd$rtmed, lengths(detected_files), n_qc)
@@ -144,9 +147,7 @@ for (group_name in groups) {
     found <- which(!is.na(hits))
     rt_raw <- matrix(NA_real_, nrow(hits), ncol(hits))
     rt_raw[found] <- unadjust_rt(
-      qc_peaks$rt[hits[found]], qc_idx[qc_peaks$file[hits[found]]],
-      xcms::rtime(xdata, adjusted = TRUE, bySample = TRUE),
-      xcms::rtime(xdata, adjusted = FALSE, bySample = TRUE)
+      qc_peaks$rt[hits[found]], qc_idx[qc_peaks$file[hits[found]]], rt_adjusted_list, rt_raw_list
     )
 
     spread <- anchor_rt_spread(rt_raw, rt_aligned)
@@ -166,6 +167,7 @@ for (group_name in groups) {
     }
     batches <- summarise_alignment_by_batch(qc_files, length(anchors), tol)
     q90 <- function(x) stats::quantile(x, 0.9, na.rm = TRUE, names = FALSE)
+    regions <- spread_by_rt_region(apply(rt_aligned, 1, stats::median, na.rm = TRUE), spread, tol)
 
     judged_files <- qc_files[judged, , drop = FALSE]
     worst <- judged_files[order(-judged_files$aligned_dev_s), , drop = FALSE][seq_len(min(10, nrow(judged_files))), , drop = FALSE]
@@ -188,6 +190,11 @@ for (group_name in groups) {
       ),
       "", "Per batch, in injection order:", as_table(batches),
       "", sprintf("%s files furthest off after alignment (top %d, of files with at least half the anchors found):", qc_type, nrow(worst)), as_table(worst),
+      "", sprintf(
+        "By RT region (%g s): anchors' median spread before and after alignment, and the share alignment spread more than %.1f s further:",
+        RT_REGION_S, tol
+      ),
+      as_table(regions),
       "", alignment_verdict(spread, qc_files, batches, peak_width)
     )
     all_files[[group_name]] <- cbind(group = group_name, qc_files)
@@ -209,6 +216,19 @@ for (group_name in groups) {
   batch_levels <- unique(qc_batch)
   splits$batches_a <- vapply(splits$feature_a, function(f) describe_batches(detected_files[[f]], qc_batch, batch_levels), "")
   splits$batches_b <- vapply(splits$feature_b, function(f) describe_batches(detected_files[[f]], qc_batch, batch_levels), "")
+  split_cause <- ""
+  if (nrow(splits) > 0) {
+    in_split <- in_qc_feature & peak_feature %in% c(splits$feature_a, splits$feature_b)
+    gaps <- split_pair_rt_gaps(
+      splits$feature_a, splits$feature_b, peak_feature[in_split], cp[in_split, "rt"],
+      unadjust_rt(cp[in_split, "rt"], cp[in_split, "sample"], rt_adjusted_list, rt_raw_list)
+    )
+    splits <- cbind(splits, gaps)
+    split_cause <- sprintf(
+      " Of these, %d were apart already before alignment (drift alignment didn't remove) and %d were split by alignment (together before it).",
+      sum(gaps$cause == "before alignment", na.rm = TRUE), sum(gaps$cause == "alignment", na.rm = TRUE)
+    )
+  }
   feature_ids <- rownames(fd)
   if (is.null(feature_ids)) feature_ids <- sprintf("FT%05d", seq_len(n_features))
   splits$feature_a <- feature_ids[splits$feature_a]
@@ -224,14 +244,30 @@ for (group_name in groups) {
       merged$mz_apart_pct, ANCHOR_PPM, merged$picked_twice_pct
     ),
     sprintf(
-      "Likely split compounds: %d pair(s) (same m/z within %g ppm, RT within %g s, detected in different %s files). For scale: %d features are detected in at least half the %s files.",
-      nrow(splits), ANCHOR_PPM, ANCHOR_RT_WINDOW_S, qc_type, common, qc_type
+      "Likely split compounds: %d pair(s) (same m/z within %g ppm, RT within %g s, detected in different %s files). For scale: %d features are detected in at least half the %s files.%s",
+      nrow(splits), ANCHOR_PPM, ANCHOR_RT_WINDOW_S, qc_type, common, qc_type, split_cause
     )
   )
   if (nrow(splits) > 0) {
     lines <- c(lines, as_table(utils::head(splits, 15)))
     all_splits[[group_name]] <- cbind(group = group_name, splits)
   }
+  if (!is.na(bw) && !is.na(bin_size)) {
+    message("Regrouping the QC peaks at other bw values...")
+    trial_peaks <- cbind(mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], sample = qc_pos[in_qc], into = cp[in_qc, "into"])
+    bws <- sort(unique(c(signif(BW_TRIAL_FACTORS * peak_width, 2), bw)))
+    trials <- bw_trials(trial_peaks, n_qc, bws, bin_size, bin_ppm, peak_width)
+    trials$in_use <- ifelse(trials$bw == bw, "<-", "")
+    lines <- c(
+      lines, "",
+      sprintf(
+        "Other bw values, regrouping only the %s peaks (m/z bin in use; minFraction 0.2): split compounds vs files with two compounds merged in one feature:",
+        qc_type
+      ),
+      as_table(trials)
+    )
+  }
+
   history_path <- file.path(group_dir, "density_history.rds")
   if (file.exists(history_path)) {
     rounds <- retgroup_history_table(readRDS(history_path))
@@ -277,7 +313,16 @@ lines <- c(
   "- Split compounds: same m/z and nearby RT, but detected in different QC files. If batches_a and",
   "  batches_b are different batch ranges, drift divided the compound: alignment under-corrects or",
   "  bw is too narrow for what alignment leaves.",
-  "- IPO rounds: GS = good groups^2 / bad groups, where a good group has exactly one peak in every",
+  "- By RT region: worse_pct well above 0 in a region means obiwarp warps that part of the run
+  wrongly in some files, which per-batch and per-file medians hide.
+- Split pairs: rt_gap_raw_s vs rt_gap_aligned_s. 'before alignment': the halves were apart in raw
+  RT too (a real shift alignment can't remove, e.g. a compound-specific change; a larger bw
+  rejoins them). 'alignment': together before alignment, apart after (obiwarp mis-warped them).
+- Other bw values: the same ltQC peaks regrouped at each bw. split_pairs falls as bw grows,
+  merged_rt_apart_cells_pct rises (two compounds within about 2 x bw at the same m/z merging).
+  The bw in use is marked '<-'. These counts come from the ltQCs alone, so they're comparable
+  between rows, not with the full table's numbers above.
+- IPO rounds: GS = good groups^2 / bad groups, where a good group has exactly one peak in every",
   "  tuning file; RCS rises as groups get tighter in RT. A returned round at the edge of its range",
   "  means the search stopped there, not that it found an optimum."
 )
