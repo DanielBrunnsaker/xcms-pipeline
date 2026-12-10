@@ -62,17 +62,10 @@ for (group_name in groups) {
       "WARNING: %d file(s) in the saved data aren't in the sample sheet; left out.", sum(is.na(files$sample_type))
     ))
   }
-  usable <- function(type) which(files$sample_type %in% type & !files$qc_flagged)
-  n_usable <- c(ltQC = length(usable("ltQC")), sQC = length(usable("sQC")))
-  qc_type <- if (n_usable[["ltQC"]] >= min_qc_files) {
-    "ltQC"
-  } else if (n_usable[["sQC"]] >= min_qc_files) {
-    "sQC"
-  } else {
-    names(which.max(n_usable))
-  }
-  qc_idx <- usable(qc_type)
-  qc_idx <- qc_idx[order(files$injection_order[qc_idx])]
+  qc <- choose_qc_files(files, min_qc_files)
+  qc_type <- qc$type
+  qc_idx <- qc$idx
+  n_usable <- qc$n_usable
   n_qc <- length(qc_idx)
   if (n_qc < 3) {
     lines <- c(lines, sprintf("Fewer than 3 usable QC files (%s); skipped.", qc_type))
@@ -124,31 +117,24 @@ for (group_name in groups) {
 
   # --- Alignment --------------------------------------------------------
   message("Checking alignment on anchor compounds...")
-  candidates <- select_anchors(fd$mzmed, fd$rtmed, lengths(detected_files), n_qc)
   qc_peaks <- data.frame(
     file = qc_pos[in_qc], mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], into = cp[in_qc, "into"]
   )
-  hits <- match_anchor_peaks(fd$mzmed[candidates], fd$rtmed[candidates], qc_peaks, n_qc)
-  clear <- ambiguous_share(hits) <= ANCHOR_MAX_AMBIGUOUS
-  anchors <- candidates[clear]
-  hits <- hits[clear, , drop = FALSE]
+  anchor_set <- qc_anchor_rts(fd, detected_files, qc_peaks, qc_idx, rt_adjusted_list, rt_raw_list)
+  anchors <- anchor_set$anchors
   lines <- c(
     lines, "", "-- Alignment (obiwarp, fixed settings) --",
     sprintf(
       "Anchor compounds: %d (features detected in >= %.0f%% of the %s files, no other common feature within %g ppm and %g s; %d more dropped as ambiguous: 2+ peaks in the window in > %.0f%% of files).",
       length(anchors), 100 * ANCHOR_MIN_DETECT, qc_type, ANCHOR_PPM, 2 * ANCHOR_RT_WINDOW_S,
-      sum(!clear), 100 * ANCHOR_MAX_AMBIGUOUS
+      anchor_set$n_ambiguous, 100 * ANCHOR_MAX_AMBIGUOUS
     )
   )
   if (length(anchors) < MIN_ANCHORS) {
     lines <- c(lines, sprintf("Fewer than %d anchors: too few to judge alignment; skipped.", MIN_ANCHORS))
   } else {
-    rt_aligned <- matrix(qc_peaks$rt[hits], nrow(hits))
-    found <- which(!is.na(hits))
-    rt_raw <- matrix(NA_real_, nrow(hits), ncol(hits))
-    rt_raw[found] <- unadjust_rt(
-      qc_peaks$rt[hits[found]], qc_idx[qc_peaks$file[hits[found]]], rt_adjusted_list, rt_raw_list
-    )
+    rt_aligned <- anchor_set$rt_aligned
+    rt_raw <- anchor_set$rt_raw
 
     spread <- anchor_rt_spread(rt_raw, rt_aligned)
     wide_hits <- match_anchor_peaks(fd$mzmed[anchors], fd$rtmed[anchors], qc_peaks, n_qc, WIDE_PPM, WIDE_RT_WINDOW_S)
@@ -303,7 +289,8 @@ lines <- c(
   "  batch's m/z is off (mass calibration, 'm/z off'); with wide_aligned_offset_s large, its RT is",
   "  more than 30 s off; low in both, the compounds aren't there (low signal, or different material).",
   "- VERDICT: tuning is needed if, after alignment, compounds still spread over more than a peak",
-  "  width, the spread grew, any batch is still offset, or more than 2% of QC files got worse.",
+  "  width, the spread grew, any batch is still offset, alignment spread more than 5% of compounds",
+  "  further, or more than 2% of QC files got worse. Then: scripts/try_obiwarp.R.",
   "- bw: the RT bandwidth of peak-density grouping. One compound's peaks spread over more than about",
   "  2 x bw can split into two features; two compounds at the same m/z closer than that merge.",
   "  binSize (+ ppm): the m/z bin width.",
@@ -313,16 +300,16 @@ lines <- c(
   "- Split compounds: same m/z and nearby RT, but detected in different QC files. If batches_a and",
   "  batches_b are different batch ranges, drift divided the compound: alignment under-corrects or",
   "  bw is too narrow for what alignment leaves.",
-  "- By RT region: worse_pct well above 0 in a region means obiwarp warps that part of the run
-  wrongly in some files, which per-batch and per-file medians hide.
-- Split pairs: rt_gap_raw_s vs rt_gap_aligned_s. 'before alignment': the halves were apart in raw
-  RT too (a real shift alignment can't remove, e.g. a compound-specific change; a larger bw
-  rejoins them). 'alignment': together before alignment, apart after (obiwarp mis-warped them).
-- Other bw values: the same ltQC peaks regrouped at each bw. split_pairs falls as bw grows,
-  merged_rt_apart_cells_pct rises (two compounds within about 2 x bw at the same m/z merging).
-  The bw in use is marked '<-'. These counts come from the ltQCs alone, so they're comparable
-  between rows, not with the full table's numbers above.
-- IPO rounds: GS = good groups^2 / bad groups, where a good group has exactly one peak in every",
+  "- By RT region: worse_pct well above 0 in a region means obiwarp warps that part of the run",
+  "  wrongly in some files, which per-batch and per-file medians hide (scripts/try_obiwarp.R).",
+  "- Split pairs: rt_gap_raw_s vs rt_gap_aligned_s. 'before alignment': the halves were apart in raw",
+  "  RT too (a real shift alignment can't remove, e.g. a compound-specific change; a larger bw",
+  "  rejoins them). 'alignment': together before alignment, apart after (obiwarp mis-warped them).",
+  "- Other bw values: the same QC peaks regrouped at each bw. split_pairs falls as bw grows,",
+  "  merged_rt_apart_cells_pct rises (two compounds within about 2 x bw at the same m/z merging).",
+  "  The bw in use is marked '<-'. These counts come from the QCs alone, so they're comparable",
+  "  between rows, not with the full table's numbers above.",
+  "- IPO rounds: GS = good groups^2 / bad groups, where a good group has exactly one peak in every",
   "  tuning file; RCS rises as groups get tighter in RT. A returned round at the edge of its range",
   "  means the search stopped there, not that it found an optimum."
 )

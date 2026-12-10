@@ -44,9 +44,18 @@ grouping (`bw`, `binSize`), on QCs that are already aligned.
   including IPO's own worker processes (only possible via `.Rprofile`). A
   hidden patch of a package, fragile across xcms versions, and much slower
   tuning.
-- **Not yet, C:** our own search over a few obiwarp settings with xcms 4's
-  `adjustRtime()`, scored on retention-time agreement across QCs. Clean, but
-  new code: do it if fixed settings turn out not to be good enough.
+- **C, as a screen (2026-12-10):** `scripts/try_obiwarp.R` re-aligns a
+  sample of ltQCs with xcms 4's `adjustRtime()` (the pipeline's own
+  per-file call) at the corners of IPO's own obiwarp ranges (`gapInit`
+  0-0.4, `gapExtend` 2.1-2.7, `binSize` 0.7-1, IPO's profStep) and against
+  two other reference files, scored on retention-time agreement of anchor
+  compounds across the QCs. A setting that passes goes into
+  `alignment$obiwarp` by hand; settings stay fixed per method, not tuned
+  per run.
+- **Triggered by:** OPTIMA RP NEG (2026-12-10). `check_alignment.R` found
+  obiwarp bending 150-210 s by about 3.5 s in roughly half the ltQCs
+  (spread there 1.5 s before alignment, 5.3 s after; 20 compounds split
+  into two features), while per-batch and per-file medians looked fine.
 - **Revisit if** alignment looks poor on real data: a known compound or
   internal standard spreads in retention time across aligned QCs by more
   than about a peak width, or many files get `shift_flagged`.

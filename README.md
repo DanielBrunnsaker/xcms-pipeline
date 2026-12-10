@@ -266,7 +266,11 @@ has few detections or why its QCs were flagged),
 `check_alignment.R` (after step 3, from its saved output: whether obiwarp
 brings the same compound to the same RT across the ltQCs, with a verdict on
 whether its settings need tuning, and whether the tuned grouping `bw` and
-`binSize` merge or split features; writes `metadata/alignment_check.txt`).
+`binSize` merge or split features; writes `metadata/alignment_check.txt`),
+`try_obiwarp.R` (when that verdict says obiwarp needs attention: which QC
+files it mis-aligns and where, and a screen of obiwarp settings within IPO's
+own ranges on a sample of ltQCs, with the setting to put in
+`R/instrument_params.R`; writes `metadata/obiwarp_trials.txt`).
 Usage is in each file's header.
 
 See `DEVELOPMENT.md` for running the tests.

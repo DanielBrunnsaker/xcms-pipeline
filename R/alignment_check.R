@@ -142,6 +142,52 @@ unadjust_rt <- function(rt, file, adjusted, raw) {
   out
 }
 
+#' The QC files the checks use: non-flagged ltQCs if there are at least
+#' `min_files`, else sQCs, else whichever type has more.
+#'
+#' @param files Sample-sheet rows, one per file in the data.
+#' @return list(type; idx: their indices, in injection order; n_usable: per type).
+choose_qc_files <- function(files, min_files = 10) {
+  usable <- function(type) which(files$sample_type %in% type & !files$qc_flagged)
+  n_usable <- c(ltQC = length(usable("ltQC")), sQC = length(usable("sQC")))
+  type <- if (n_usable[["ltQC"]] >= min_files) {
+    "ltQC"
+  } else if (n_usable[["sQC"]] >= min_files) {
+    "sQC"
+  } else {
+    names(which.max(n_usable))
+  }
+  idx <- usable(type)
+  list(type = type, idx = idx[order(files$injection_order[idx])], n_usable = n_usable)
+}
+
+#' Anchor compounds (select_anchors(), minus ambiguous ones) and their
+#' retention time in each QC file, after and before alignment.
+#'
+#' @param fd featureDefinitions().
+#' @param detected_files Per feature, the QC files (1..n_qc) with a detected peak.
+#' @param qc_peaks data.frame(file = 1..n_qc, mz, rt (aligned), into): the
+#'   QC files' detected peaks.
+#' @param qc_idx The QC files' indices in the data.
+#' @param rt_adjusted,rt_raw Per file in the data, its scan times after and
+#'   before alignment.
+#' @return list(anchors: feature indices; n_ambiguous; hits: anchors x QC
+#'   files, row in `qc_peaks`; rt_aligned, rt_raw: anchors x QC files).
+qc_anchor_rts <- function(fd, detected_files, qc_peaks, qc_idx, rt_adjusted, rt_raw) {
+  n_qc <- length(qc_idx)
+  candidates <- select_anchors(fd$mzmed, fd$rtmed, lengths(detected_files), n_qc)
+  hits <- match_anchor_peaks(fd$mzmed[candidates], fd$rtmed[candidates], qc_peaks, n_qc)
+  clear <- ambiguous_share(hits) <= ANCHOR_MAX_AMBIGUOUS
+  hits <- hits[clear, , drop = FALSE]
+  found <- which(!is.na(hits))
+  raw <- matrix(NA_real_, nrow(hits), ncol(hits))
+  raw[found] <- unadjust_rt(qc_peaks$rt[hits[found]], qc_idx[qc_peaks$file[hits[found]]], rt_adjusted, rt_raw)
+  list(
+    anchors = candidates[clear], n_ambiguous = sum(!clear), hits = hits,
+    rt_aligned = matrix(qc_peaks$rt[hits], nrow(hits)), rt_raw = raw
+  )
+}
+
 #' Per anchor, the width of the central 90% of its retention times over the
 #' QC files, raw and aligned.
 #'
