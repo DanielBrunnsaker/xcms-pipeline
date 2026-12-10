@@ -6,27 +6,32 @@
 # IPO2 doesn't tune the intensity cutoffs: its score can't judge them (see
 # DEVELOPMENT.md).
 
-#' Files to read per batch: up to `qc_per_batch` non-flagged ltQCs spread
-#' over the batch (sQC if it has no usable ltQC), its middle blank, and its
-#' middle flagged QC (sQC or ltQC), if any. The flagged one shows why it was
-#' flagged: low signal with a normal noise floor is an empty vial; a high
-#' noise floor is noise. ltQC first: it's the same material in every batch,
-#' so its signal is comparable between batches; sQCs are pooled per batch.
+#' Files to read per batch: up to `qc_per_batch` non-flagged ltQCs and as
+#' many sQCs, spread over the batch, its middle blank, and its middle flagged
+#' QC (sQC or ltQC), if any.
+#' - ltQC is the same material in every batch, so its signal is the clean
+#'   comparison between batches.
+#' - sQC is a pool of the batch's own samples, so it's what to judge the
+#'   intensity cutoffs against (ltQCs can run more concentrated).
+#' - The flagged one shows why it was flagged: low signal with a normal
+#'   noise floor is an empty vial; a high noise floor is noise.
 #'
 #' @param group_sheet Sample sheet rows for one column x polarity group.
-#' @param qc_per_batch QC files per batch.
+#' @param qc_per_batch Files per QC type per batch.
 #' @return Those rows, in injection order, with `qc_flagged` filled in.
 select_signal_files <- function(group_sheet, qc_per_batch = 2) {
   sheet <- group_sheet[order(group_sheet$injection_order), , drop = FALSE]
   sheet$qc_flagged <- qc_flags(sheet[["qc_flagged"]], nrow(sheet))
   flagged <- sheet$qc_flagged
   picked <- lapply(split(seq_len(nrow(sheet)), sheet$batch), function(idx) {
-    qc <- idx[sheet$sample_type[idx] == "ltQC" & !flagged[idx]]
-    if (length(qc) == 0) qc <- idx[sheet$sample_type[idx] == "sQC" & !flagged[idx]]
+    spread <- function(type) {
+      qc <- idx[sheet$sample_type[idx] == type & !flagged[idx]]
+      qc[spread_indices(length(qc), qc_per_batch)]
+    }
     bad_qc <- idx[sheet$sample_type[idx] %in% c("sQC", "ltQC") & flagged[idx]]
     blank <- idx[sheet$sample_type[idx] == "Blank"]
     c(
-      qc[spread_indices(length(qc), qc_per_batch)],
+      spread("ltQC"), spread("sQC"),
       bad_qc[ceiling(length(bad_qc) / 2)],
       blank[ceiling(length(blank) / 2)]
     )
@@ -94,14 +99,15 @@ summarise_signal_by_type <- function(files) {
   do.call(rbind, rows)
 }
 
-#' Per batch, in injection order: QC signal relative to the study's median
-#' (non-flagged) QC, centroid counts, noise floors of the QCs, the blank and
-#' the flagged QC, and (if step 3 has run) the study samples' medians from
-#' sample_qc.csv.
+#' Per batch, in injection order: ltQC and sQC signal, each relative to the
+#' study's median non-flagged QC of the same type; noise floors of the QCs,
+#' the blank and the flagged QC (its signal also relative to its own type);
+#' and (if step 3 has run) the study samples' medians from sample_qc.csv.
 #'
-#' Notes: "low signal" below half the study's QC signal; "high noise" for a
-#' blank noise floor over twice the median blank's; "no usable QC" when
-#' every QC read in the batch was flagged.
+#' Notes: "low signal" below half the study's signal (ltQC, else sQC: ltQC
+#' is the same material in every batch); "high noise" for a blank noise
+#' floor over twice the median blank's; "no usable QC" when every QC read in
+#' the batch was flagged.
 #'
 #' @param files Per-file summaries with batch, sample_type, qc_flagged,
 #'   injection_order.
@@ -110,23 +116,25 @@ summarise_signal_by_type <- function(files) {
 summarise_signal_by_batch <- function(files, sample_qc = NULL) {
   med <- function(x) if (length(x) == 0 || all(is.na(x))) NA_real_ else stats::median(x, na.rm = TRUE)
   flagged <- qc_flags(files[["qc_flagged"]], nrow(files))
-  any_qc <- files$sample_type %in% c("sQC", "ltQC")
-  is_qc <- any_qc & !flagged
-  is_bad_qc <- any_qc & flagged
+  good <- function(type) files$sample_type == type & !flagged
+  is_bad_qc <- files$sample_type %in% c("sQC", "ltQC") & flagged
   is_blank <- files$sample_type == "Blank"
-  study_signal <- med(files$median_scan_signal[is_qc])
+  # Each QC file's signal relative to the study's median non-flagged QC of
+  # its own type (NA for other types).
+  study_signal <- c(ltQC = med(files$median_scan_signal[good("ltQC")]), sQC = med(files$median_scan_signal[good("sQC")]))
+  rel <- files$median_scan_signal / unname(study_signal[files$sample_type])
   batches <- unique(files$batch[order(files$injection_order)])
-  per_batch <- function(col, rows) vapply(batches, function(b) med(files[[col]][rows & files$batch == b]), numeric(1))
+  per_batch <- function(values, rows) vapply(batches, function(b) med(values[rows & files$batch == b]), numeric(1))
 
   out <- data.frame(
     batch = batches,
-    qc_files = vapply(batches, function(b) sum(is_qc & files$batch == b), integer(1)),
-    qc_signal_rel = per_batch("median_scan_signal", is_qc) / study_signal,
-    qc_centroids_per_scan = per_batch("centroids_per_scan", is_qc),
-    qc_noise_mode = per_batch("noise_mode", is_qc),
-    blank_noise_mode = per_batch("noise_mode", is_blank),
-    flagged_qc_signal_rel = per_batch("median_scan_signal", is_bad_qc) / study_signal,
-    flagged_qc_noise_mode = per_batch("noise_mode", is_bad_qc),
+    ltqc_signal_rel = per_batch(rel, good("ltQC")),
+    sqc_signal_rel = per_batch(rel, good("sQC")),
+    ltqc_noise_mode = per_batch(files$noise_mode, good("ltQC")),
+    sqc_noise_mode = per_batch(files$noise_mode, good("sQC")),
+    blank_noise_mode = per_batch(files$noise_mode, is_blank),
+    flagged_qc_signal_rel = per_batch(rel, is_bad_qc),
+    flagged_qc_noise_mode = per_batch(files$noise_mode, is_bad_qc),
     row.names = NULL
   )
 
@@ -138,9 +146,11 @@ summarise_signal_by_batch <- function(files, sample_qc = NULL) {
   }
 
   study_noise <- med(out$blank_noise_mode)
-  low_signal <- !is.na(out$qc_signal_rel) & out$qc_signal_rel < 0.5
+  signal <- ifelse(is.na(out$ltqc_signal_rel), out$sqc_signal_rel, out$ltqc_signal_rel)
+  low_signal <- !is.na(signal) & signal < 0.5
   high_noise <- !is.na(out$blank_noise_mode) & !is.na(study_noise) & out$blank_noise_mode > 2 * study_noise
-  no_qc <- out$qc_files == 0 & vapply(batches, function(b) any(is_bad_qc & files$batch == b), logical(1))
+  n_good <- vapply(batches, function(b) sum((good("ltQC") | good("sQC")) & files$batch == b), integer(1))
+  no_qc <- n_good == 0 & vapply(batches, function(b) any(is_bad_qc & files$batch == b), logical(1))
   notes <- cbind(
     ifelse(low_signal, "low signal", NA), ifelse(high_noise, "high noise", NA), ifelse(no_qc, "no usable QC", NA)
   )

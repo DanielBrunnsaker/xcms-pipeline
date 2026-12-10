@@ -257,7 +257,7 @@ One-off diagnostics and migrations for output from older pipeline versions:
 `check_scan_gaps.R` (scan-time gaps in the QCs that
 failed obiwarp in step 2; writes `metadata/scan_gap_check.txt`),
 `check_signal.R` (noise floor per method, and signal and noise per batch,
-from 2 ltQCs (else sQCs), a blank and a flagged QC per batch; writes
+from 2 ltQCs, 2 sQCs, a blank and a flagged QC per batch; writes
 `metadata/signal_check.txt`; use it to set `noise`/`prefilter` in
 `R/instrument_params.R` from the blanks' noise floor, and to see why a batch
 has few detections or why its QCs were flagged). Usage is in each file's header.

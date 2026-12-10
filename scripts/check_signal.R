@@ -1,9 +1,10 @@
 # Signal diagnostics per method and batch: the noise floor (to set
 # centWave's `noise` and `prefilter` from data), and per-batch signal and
-# noise (to see why a batch has few detections). Reads up to 2 ltQCs (else sQCs), the
-# middle blank and the middle flagged QC (if any) of every batch, every 20th
-# MS1 scan, centroided the way the pipeline does. If step 3 has run, adds the study samples' per-batch
-# medians from output/<column>_<polarity>/sample_qc.csv.
+# noise (to see why a batch has few detections). Reads up to 2 ltQCs and 2
+# sQCs, the middle blank and the middle flagged QC (if any) of every batch,
+# every 20th MS1 scan, centroided the way the pipeline does. If step 3 has
+# run, adds the study samples' per-batch medians from
+# output/<column>_<polarity>/sample_qc.csv.
 #
 # Usage:
 #   Rscript scripts/check_signal.R <folder> [qc_per_batch] [scan_step]
@@ -130,14 +131,18 @@ lines <- c(
   "- noise_mode: the most common centroid intensity, roughly the noise floor. In blanks it's",
   "  the instrument's noise; set centWave `noise` near it, not far above (peaks lost at",
   "  picking can't come back; extra noise peaks are removed by later filters).",
-  "- pct_below_noise: share of centroids centWave ignores at the current `noise`.",
-  "- qc_signal_rel: the batch's QC signal (median summed intensity per scan) relative to the",
-  "  study's median QC. Below 0.5 is noted as 'low signal'.",
+  "- pct_below_noise: share of centroids centWave ignores at the current `noise`. Judge the",
+  "  cutoffs against the Blank and sQC rows: sQCs are pools of the study samples (ltQCs can",
+  "  run more concentrated).",
+  "- ltqc_signal_rel, sqc_signal_rel: the batch's signal (median summed intensity per scan)",
+  "  relative to the study's median of the same QC type. ltQC is the same material in every",
+  "  batch, so it's the clean comparison; sQCs are batch pools. Below 0.5 (ltQC, else sQC)",
+  "  is noted as 'low signal'.",
   "- flagged_qc_*: one QC flagged in step 2. Low signal with a noise floor like the blank's",
   "  means nothing was injected (empty vial); a noise floor far above the blank's means noise.",
   "- Low signal with a normal noise floor: the instrument was less sensitive (e.g. a dirty",
   "  source). Normal signal but few sample peaks: look at sample_median_peak_width_s",
-  "  (chromatography) and qc_centroids_per_scan instead."
+  "  (chromatography) instead."
 )
 
 out_dir <- file.path(folder, "metadata")

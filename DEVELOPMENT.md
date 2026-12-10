@@ -58,7 +58,9 @@ batch, so they differ between batches.
 
 - **Grouping tuning** (`bw`, `binSize`) uses ltQC first, sQC only as a
   fallback: IPO's grouping score assumes every file is the same sample.
-- **Signal check** compares ltQC signal between batches, for the same reason.
+- **Signal check** compares ltQC signal between batches, for the same reason,
+  but judges the intensity cutoffs against sQCs too: they're pools of the
+  study samples, while ltQCs can run more concentrated.
 - **Unchanged, sQC first:** the IPO2 centWave subset (its score is per file,
   so the material doesn't need to match between files, and a batch pool is
   closest to the study samples), and the alignment reference (obiwarp aligns
