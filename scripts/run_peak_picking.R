@@ -1,22 +1,11 @@
-# The pipeline: IPO-optimized peak picking, failed-injection check,
-# retention-time alignment, correspondence and gap filling, giving one
-# feature table per column x polarity group. See README.md for details and
-# outputs.
+# Step 3: peak picking, failed-injection check, alignment, correspondence and
+# gap filling; one feature table per column x polarity group (README.md).
 #
-# Usage:
-#   Rscript scripts/run_peak_picking.R <folder> [key=value ...]
-#
-#   <folder>          folder with metadata/sample_sheet.xlsx
-#   alignment         peakgroups (default) or obiwarp (R/alignment.R)
-#   ipo_subset_size   QC files IPO2 tunes centWave on, default 8
-#   fresh             true: ignore all caches and checkpoints; default false
-#   injection_check   what to do with failed injections (R/injection_check.R):
-#                     flag (default: keep them, marked in sample_qc.csv, without
-#                     letting them shape tuning, alignment or features),
-#                     exclude (drop them), or stop (write the check and stop
-#                     before alignment)
-#
-# e.g. Rscript scripts/run_peak_picking.R /data alignment=obiwarp
+# Usage: Rscript scripts/run_peak_picking.R <folder> [key=value ...]
+#   alignment         peakgroups (default) or obiwarp
+#   ipo_subset_size   QC files IPO2 tunes centWave on (default 8)
+#   fresh             true: ignore all caches (default false)
+#   injection_check   failed injections: flag (default), exclude or stop
 
 source("R/sample_sheet.R")
 source("R/spectrum_mode.R")
@@ -56,9 +45,6 @@ if (!file.exists(sheet_path)) {
 }
 
 # --- Run log, sheet snapshot and provenance ----------------------------------
-# All share one timestamp. The log captures everything printed to the console
-# (messages, warnings and errors included), so warnings from a long run
-# aren't lost.
 
 dir.create(output_root, recursive = TRUE, showWarnings = FALSE)
 run_stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
@@ -80,8 +66,7 @@ message(sprintf("Logging this run to: %s", log_path))
 sample_sheet <- read_sample_sheet(sheet_path)
 validate_sample_sheet(sample_sheet)
 
-# The sheet exactly as used, so output stays traceable after the live sheet
-# is edited.
+# The sheet as used, in case the live sheet is edited later.
 sheet_snapshot_path <- file.path(output_root, sprintf("sample_sheet_snapshot_%s.xlsx", run_stamp))
 file.copy(sheet_path, sheet_snapshot_path)
 message(sprintf("Sample sheet snapshot for this run: %s", sheet_snapshot_path))
@@ -122,7 +107,6 @@ sample_sheet <- sample_sheet[included, , drop = FALSE]
 process_group <- function(group_name, group_sheet) {
   out_dir <- file.path(output_root, group_name)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-  # Copies keep each group folder traceable on its own.
   file.copy(c(sheet_snapshot_path, run_info_path), out_dir)
 
   message(sprintf("\n=== QC batch coverage for group: %s ===", group_name))
@@ -136,15 +120,12 @@ process_group <- function(group_name, group_sheet) {
   )
   sheet <- group_sheet
 
-  # Before alignment tuning, alignment, grouping and gap filling, all of
-  # which a missed injection would distort.
   message(sprintf("\n--- Checking for failed injections in group: %s ---", group_name))
   injection <- check_injections(sheet, peak_counts_per_file(xdata))
   injection$median_peak_width_s <- round(median_peak_widths(xcms::chromPeaks(xdata), nrow(sheet)), 2)
   report_injection_check(injection, group_name)
   write_injection_check(injection, out_dir)
-  # Written now so a group that stops later still has its summary; replaced
-  # by the full version at the end.
+  # Written now in case the group stops later; replaced at the end.
   sample_qc_path <- file.path(out_dir, "sample_qc.csv")
   write.csv(build_sample_qc(injection), sample_qc_path, row.names = FALSE)
 
@@ -154,9 +135,8 @@ process_group <- function(group_name, group_sheet) {
   }
 
   failed_idx <- which(injection$status == "failed")
-  # Kept (flag mode), a failed injection is never a tuning QC or the obiwarp
-  # reference, and doesn't shape alignment or features (R/alignment.R,
-  # R/correspondence.R).
+  # Kept (flag), a failed injection still doesn't shape tuning, alignment or
+  # features.
   sheet$failed_injection <- injection$status == "failed"
   sheet$qc_flagged <- qc_flags(sheet[["qc_flagged"]], nrow(sheet)) | sheet$failed_injection
   if (length(failed_idx) > 0 && opts$injection_check == "exclude") {
@@ -178,7 +158,7 @@ process_group <- function(group_name, group_sheet) {
   message(sprintf("\n--- Aligning retention times for group: %s (%s) ---", group_name, opts$alignment))
   aligned <- align_group(xdata, sheet, opts$alignment, out_dir)
   xdata <- aligned$xdata
-  # Files that failed alignment were dropped; keep the sheet in sync.
+  # obiwarp drops files it can't align.
   sheet <- sheet[aligned$kept_idx, , drop = FALSE]
 
   message(sprintf("\n--- Optimizing peak-density grouping params for group: %s ---", group_name))
@@ -191,7 +171,7 @@ process_group <- function(group_name, group_sheet) {
   )
 
   message(sprintf("\n--- Grouping peaks and filling gaps for group: %s ---", group_name))
-  # At most 8 workers, for the same reason.
+  # At most 8 workers: each holds a copy of the group.
   xdata <- correspond_and_fill(xdata, sheet$sample_type, density_bounds, failed = sheet$failed_injection, n_workers = 8)
 
   feature_table <- build_feature_table(xdata, sheet$sample_label, sheet$sample_type)
@@ -203,8 +183,7 @@ process_group <- function(group_name, group_sheet) {
 }
 
 # --- Run every group ---------------------------------------------------------
-# Groups are independent: a failing group is reported at the end (non-zero
-# exit) instead of stopping the groups after it.
+# A failing group is reported at the end instead of stopping the others.
 
 groups <- split(sample_sheet, paste(sample_sheet$column, sample_sheet$polarity, sep = "_"))
 failed_groups <- list()

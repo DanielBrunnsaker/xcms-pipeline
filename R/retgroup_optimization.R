@@ -1,38 +1,24 @@
-# Peak-density grouping parameter search (bw, binSize) on aligned QC files,
-# using the legacy Bioconductor `IPO` package (IPO2 only covers centWave).
-# Alignment itself isn't tuned (DEVELOPMENT.md, "Design decisions").
-#
-# - Runs on QC files only: IPO scores "one peak per injection of the same
-#   sample", which only measures grouping quality on repeated injections of
-#   one sample. A group with too few usable QCs gets the method's fixed
-#   values from R/instrument_params.R instead (no tuning on study samples).
-# - ltQC first: it's the same material across the whole study. sQCs are
-#   pooled per batch, so they differ between batches, and IPO's score would
-#   count compounds missing from some batches' pools as grouping errors.
-#   sQC only as a fallback, and never pooled with ltQC.
-# - `minfrac` is fixed at 0.8 for the search's scoring only; the final table
-#   uses correspond_and_fill()'s minFraction = 0.2. Only bw and binSize are
-#   adopted.
+# Peak-density grouping search (bw, binSize) with the legacy IPO package
+# (IPO2 only covers centWave), on aligned QC files. IPO's score assumes
+# repeated injections of one sample, so ltQC (the same material study-wide)
+# is used first, sQC (pooled per batch) only as a fallback; with too few
+# QCs, the method's fixed `density` values are used. `minfrac` 0.8 is for the
+# search's scoring only; only bw and binSize are adopted.
 
-# IPO's starting ranges for the grouping search. Its defaults (bw 22-38 s,
-# mzwid 0.015-0.035 Da) are for older HPLC methods; on OPTIMA HILIC_POS
-# (6-s peaks) IPO returned their lower corner (DEVELOPMENT.md). bw starts at
-# these multiples of the QC peaks' median width; IPO moves the range on from
-# there as usual.
+# IPO's starting ranges: bw in multiples of the QC peaks' median width, mzwid
+# in Da. IPO's defaults (22-38 s, 0.015-0.035 Da) suit older HPLC methods
+# (DEVELOPMENT.md).
 RETGROUP_BW_FACTORS <- c(0.5, 2)
 RETGROUP_MZWID <- c(0.005, 0.015)
 
-#' IPO's starting ranges for bw and mzwid.
-#'
-#' @param peak_width Median width (rtmax - rtmin, s) of the QC peaks.
+#' IPO's starting ranges for bw and mzwid, from the QC peaks' median width (s).
 retgroup_start_ranges <- function(peak_width) {
   list(bw = round(RETGROUP_BW_FACTORS * peak_width, 2), mzwid = RETGROUP_MZWID)
 }
 
-#' One row per IPO search round: the ranges it searched, the round's best
-#' setting, and that setting's scores (good and bad groups, GS, RCS). IPO
-#' stops at the first round that doesn't raise both GS and RCS and returns
-#' the round before; `returned` marks it.
+#' One row per IPO search round: ranges searched, best setting and its
+#' scores. `returned` marks the round IPO returns (the one before the first
+#' round that doesn't raise both GS and RCS).
 #'
 #' @param result `IPO::optimizeRetGroup()`'s result.
 retgroup_history_table <- function(result) {
@@ -60,10 +46,7 @@ retgroup_history_table <- function(result) {
   out
 }
 
-#' Log how many batches have at least one non-flagged sQC/ltQC. Diagnostic
-#' only, so coverage gaps are visible before alignment runs.
-#'
-#' @param group_sheet Sample sheet rows for one group (not pre-filtered).
+#' Log how many batches of a group have a non-flagged sQC/ltQC.
 report_qc_batch_coverage <- function(group_sheet) {
   qc_flagged <- qc_flags(group_sheet[["qc_flagged"]], nrow(group_sheet))
 
@@ -78,8 +61,7 @@ report_qc_batch_coverage <- function(group_sheet) {
       qc_type, length(covered_batches), length(all_batches)
     ))
     if (length(missing_batches) > 0) {
-      # message(), not warning(): warnings are only printed after the whole
-      # group loop finishes.
+      # message(): warnings only print after the whole group loop.
       message(sprintf(
         "WARNING: %s has no non-flagged files at all for %d batch(es): %s -- if %s ends up used for retention-time/correspondence optimization, these batches won't be represented in that search (still aligned using the group's shared params, just not part of what tuned them).",
         qc_type, length(missing_batches), paste(missing_batches, collapse = ", "), qc_type
@@ -88,19 +70,15 @@ report_qc_batch_coverage <- function(group_sheet) {
   }
 }
 
-#' Pick the QC files for the grouping search: ltQC if it has at least
-#' `min_qc` non-flagged files, else sQC, then up to `n_per_batch` per batch
-#' spread across injection order.
-#' Batches without that type simply aren't represented. Every search
-#' evaluation regroups all files passed in, so subsampling keeps a large
-#' study's cost down while still covering every batch.
+#' QC files for the grouping search: ltQC if it has `min_qc` non-flagged
+#' files, else sQC; up to `n_per_batch` per batch, spread across injection
+#' order, to keep a large study's cost down.
 #'
 #' @param sample_types `sample_type` per file.
 #' @param batches Batch per file (NULL = one batch).
 #' @param injection_order Per file (NULL = input order).
 #' @param qc_flagged Per file; NULL/NA = not flagged.
-#' @param min_qc Minimum non-flagged files for a type to be usable.
-#' @param n_per_batch Max files kept per batch.
+#' @param min_qc,n_per_batch Minimum usable files; maximum files per batch.
 #' @return list(idx, type); NULL if neither QC type has `min_qc` files.
 select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order = NULL,
                                     qc_flagged = NULL, min_qc = 2, n_per_batch = 5) {
@@ -129,11 +107,8 @@ select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order
   NULL
 }
 
-#' Compact fingerprint of a chromPeaks() matrix (per-sample peak count and
-#' column sums) for cache keys; the full matrix can be hundreds of MB.
-#'
-#' @param chrom_peaks Matrix from `xcms::chromPeaks()`.
-#' @return A matrix, one row per sample.
+#' Compact fingerprint of a chromPeaks() matrix (per-sample count and column
+#' sums) for cache keys; one row per sample.
 peak_fingerprint <- function(chrom_peaks) {
   cols <- intersect(c("mz", "rt", "into", "maxo"), colnames(chrom_peaks))
   sample <- chrom_peaks[, "sample"]
@@ -143,13 +118,10 @@ peak_fingerprint <- function(chrom_peaks) {
   )
 }
 
-#' Make IPO accept retcorMethod = "none", its documented no-alignment mode.
-#' IPO 1.38's checkRetGroupSetParams() only defines its parameter lists for
-#' "obiwarp" and "loess", so "none" fails with "object
-#' 'quantitative_parameters' not found". The wrapper checks "none" against
-#' the grouping parameters alone and leaves the other methods to IPO. Only
-#' optimizeRetGroup() calls the check, in this process, so IPO's worker
-#' processes don't need it. Safe to call repeatedly.
+#' Make IPO accept retcorMethod = "none", its documented no-alignment mode:
+#' IPO 1.38's checkRetGroupSetParams() has no parameter list for it and fails
+#' ("object 'quantitative_parameters' not found"). Wraps that check only,
+#' which runs in this process (not IPO's workers). Idempotent.
 patch_ipo_retgroup_check <- function() {
   ns <- asNamespace("IPO")
   if (isTRUE(attr(ns$checkRetGroupSetParams, "patched_for_none"))) {
@@ -168,20 +140,17 @@ patch_ipo_retgroup_check <- function() {
   invisible()
 }
 
-#' Run IPO's peak-density grouping search for one group, cached to
-#' `density_params.rds` (recomputed if the QC files or their aligned peaks
-#' change). Without enough usable QCs, returns the fixed `fallback` values.
+#' Tune peak-density grouping with IPO for one group, cached. Without enough
+#' usable QCs, returns the fixed `fallback` values.
 #'
-#' @param xdata Aligned XCMSnExp for the whole group (align_group()).
+#' @param xdata Aligned XCMSnExp for the whole group.
 #' @param out_dir Group's output directory.
-#' @param sample_types `sample_type` per file in `xdata`.
-#' @param batches,injection_order Per file; passed to `select_retgroup_qc_idx()`.
-#' @param qc_flagged Per file; flagged QCs are left out of the search.
-#' @param n_slaves Workers for IPO's own parallel::makeCluster().
+#' @param sample_types,batches,injection_order,qc_flagged Per file; see
+#'   `select_retgroup_qc_idx()`.
+#' @param n_slaves Workers for IPO.
 #' @param min_qc,n_per_batch See `select_retgroup_qc_idx()`.
 #' @param fresh If TRUE, discard any cached result first.
-#' @param fallback The instrument config's `density`
-#'   (R/instrument_params.R), used when there are too few QCs; NULL = none.
+#' @param fallback The instrument config's `density`; NULL = none.
 #' @return list(bw, binSize) for xcms::PeakDensityParam().
 run_density_optimization <- function(xdata, out_dir, sample_types, batches = NULL, injection_order = NULL,
                                      qc_flagged = NULL,
@@ -224,8 +193,6 @@ run_density_optimization <- function(xdata, out_dir, sample_types, batches = NUL
   qc_peaks <- xcms::chromPeaks(qc_xdata)
   start_ranges <- retgroup_start_ranges(stats::median(qc_peaks[, "rtmax"] - qc_peaks[, "rtmin"]))
 
-  # What the cached result depends on: the QC files, their aligned peaks,
-  # and where IPO's search starts.
   cache_key <- list(
     qc_files = xcms::fileNames(qc_xdata),
     peaks = peak_fingerprint(qc_peaks),

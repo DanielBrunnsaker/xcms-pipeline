@@ -1,11 +1,7 @@
-# Parsing of mzML filenames:
-#   DATE_BATCH_COLUMN_POLARITY_SAMPLENAME_INJORDER[.raw].mzML
-# - Sample name is a sample ID, a QC (sQC/ltQC) or a blank (SolvBlank).
-# - "Plate<N>" may be appended to the batch or prepended to the sample name;
-#   a literal "Plate_" marker is stripped first.
-# - Batch and sample name may carry extra "_" segments (e.g.
-#   "B12W24_240610_plates_N29-32"); only the first segment is kept. POS|NEG
-#   anchors the match, so the split is still unambiguous.
+# mzML filenames: DATE_BATCH_COLUMN_POLARITY_SAMPLENAME_INJORDER[.raw].mzML
+# - "Plate<N>" may be appended to the batch or prepended to the sample name.
+# - Batch and sample name may carry extra "_" segments; only the first is
+#   kept (POS|NEG anchors the match).
 
 MZML_FILENAME_PATTERN <- paste0(
   "^(\\d{4}-\\d{2}-\\d{2})_",  # date
@@ -17,14 +13,12 @@ MZML_FILENAME_PATTERN <- paste0(
   "(?:\\.raw)?\\.mzml$"        # ".raw" before the extension is optional
 )
 
-#' Keep only the first "_"-delimited segment of a field (drops the extra
-#' text described in the header).
+#' First "_"-delimited segment of a field.
 first_underscore_segment <- function(field) {
   strsplit(field, "_", fixed = TRUE)[[1]][1]
 }
 
-# TODO: assumed to carry no information (e.g. whether an ID after it, like
-# "N10", ever matters). Not verified.
+# Stripped before parsing. TODO: confirm an ID after it (e.g. "N10") never matters.
 SUPERFLUOUS_FILENAME_MARKERS <- c("Plate_")
 
 # Sample-name prefixes (case-insensitive) that mark QCs and blanks.
@@ -34,8 +28,7 @@ SAMPLE_TYPE_PREFIXES <- c(
   "SolvBlank" = "Blank"
 )
 
-#' Classify a sample name via case-insensitive prefix match against
-#' SAMPLE_TYPE_PREFIXES; anything unmatched is a regular "Sample".
+#' Sample type from the name's prefix (SAMPLE_TYPE_PREFIXES), else "Sample".
 classify_sample_type <- function(sample_name) {
   upper_name <- toupper(sample_name)
   for (prefix in names(SAMPLE_TYPE_PREFIXES)) {
@@ -67,11 +60,8 @@ extract_plate <- function(field) {
   )
 }
 
-#' Parse a single mzML filename into its metadata fields.
-#'
-#' @param filename Character scalar, just the basename (not full path).
-#' @return A one-row data frame, or throws an error if the filename doesn't
-#'   match the expected pattern.
+#' Parse one mzML basename into its metadata fields (a one-row data frame);
+#' errors if it doesn't match the pattern.
 parse_mzml_filename <- function(filename) {
   parse_target <- filename
   for (marker in SUPERFLUOUS_FILENAME_MARKERS) {
@@ -120,14 +110,10 @@ parse_mzml_filename <- function(filename) {
   )
 }
 
-#' Placeholder row for a filename that doesn't match the pattern: kept in
-#' the sheet with `needs_review = TRUE` for manual completion instead of
-#' aborting sheet generation. Only the leading date is parsed; everything
-#' else is left blank rather than guessed.
+#' Row for a filename that doesn't match, marked `needs_review` for manual
+#' completion; only the leading date is parsed.
 #'
-#' @param filename Basename.
 #' @param error_message What parse_mzml_filename() failed with.
-#' @return A one-row data frame, same columns as parse_mzml_filename().
 build_unparsed_row <- function(filename, error_message) {
   date_match <- regmatches(filename, regexpr("^\\d{4}-\\d{2}-\\d{2}", filename))
   date <- if (length(date_match) > 0) as.Date(date_match) else as.Date(NA)
@@ -149,15 +135,12 @@ build_unparsed_row <- function(filename, error_message) {
   )
 }
 
-#' Recursively scan a directory for .mzML files and parse each filename.
+#' Parse every .mzML filename under `raw_dir` and read each file's
+#' acquisition time and spectrum mode. injection_order is the acquisition
+#' time rank, or `filename_injection_rank()` for all files if any time is
+#' unreadable (never mixed).
 #'
-#' - Unparseable filenames are kept via `build_unparsed_row()`.
-#' - injection_order is the rank of each file's mzML acquisition time. If
-#'   any timestamp is unreadable, all files fall back to
-#'   `filename_injection_rank()` rather than mixing the two sources.
-#'
-#' @param raw_dir Raw data directory (may contain subfolders).
-#' @return One row per file, including its full `filepath`.
+#' @return One row per file, with its full `filepath`.
 scan_mzml_files <- function(raw_dir) {
   filepaths <- list.files(
     raw_dir,
@@ -231,15 +214,10 @@ scan_mzml_files <- function(raw_dir) {
   result
 }
 
-#' Study-wide injection rank from filename numbers, used when acquisition
-#' timestamps aren't available.
+#' Study-wide injection rank from filename numbers (fallback without
+#' acquisition times). The number restarts per batch, so batches are ordered
+#' by earliest date, then files by date and number.
 #'
-#' The filename number restarts in each batch, so it can't be used as-is.
-#' Batches are ordered by their earliest date (then name), and files within
-#' a batch by date, then filename number.
-#'
-#' @param parsed Data frame from `scan_mzml_files()` (`batch`, `date`,
-#'   filename `injection_order`).
 #' @return Integer rank; NA for unparsed files.
 filename_injection_rank <- function(parsed) {
   usable <- !is.na(parsed$batch) & !is.na(parsed$injection_order)

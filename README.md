@@ -220,63 +220,66 @@ snapshot. Every peak as a table:
 
 ## Methods notes
 
+Per group (column × polarity), in pipeline order. The reasons behind each
+choice are in `DEVELOPMENT.md`.
+
+- **Peak picking:** centWave. `ppm`, peak width and `mzdiff` are tuned with
+  IPO2 on sQCs from batches spread across the study (`ipo_subset_size`);
+  `noise`, `prefilter` and `snthresh` are fixed per method from the blanks'
+  noise floor (`R/instrument_params.R`).
 - **Failed injections**, per batch: the reference is the 75th percentile of
-  peak count over study samples and sQCs. A study sample fails if it has
-  fewer than 25% of that, an sQC or ltQC if it has fewer than 35%. QCs are
-  the same material in every injection, so a healthy one sits near the
-  reference (0.8-1.2 in OPTIMA RP_POS). The typical QC failure is an empty
-  vial, at 10-27%, near blank level; QCs in a batch losing signal went down
-  to 42% and are needed for drift correction, so 35% sits between. Study
-  samples vary for real, so only outright failures are flagged. ltQC is
-  checked but doesn't set the reference (it's a different plasma). Blanks
-  aren't checked. Because study samples set the reference, a batch where
-  every QC failed is still caught, and if every file is healthy, nothing is
-  flagged. By default (`flag`) a failed file stays in the feature table but
-  shapes nothing else: it's never a tuning QC or the obiwarp reference,
-  peakGroups adjusts it from the files around it instead of fitting it, and
-  it can't make a feature qualify (its peaks still join features, like a
-  blank's). So the other files come out as with `exclude`. Suggested paper wording: *"Within each analytical batch, a
-  reference peak count was defined as the 75th percentile of the peak
-  counts of the study samples and sQCs. Study samples with fewer than 25%,
-  and QC injections (sQC and ltQC) with fewer than 35%, of this reference
-  were considered failed injections. They were carried through
-  preprocessing without contributing to parameter tuning, alignment or
-  feature definition, and excluded from downstream analysis."*
-- **Alignment, peakGroups** (default; xcms's original method): compounds
-  with a peak in at least 90% of the non-blank files are found by a first,
-  wide peak-density grouping on the RTs before alignment. Each non-blank
-  file is fitted on its own: a smooth curve (loess, span 0.3) through those
-  compounds' RT deviations from their median over the files. Blanks, and
-  files with peaks in under half of the compounds, are adjusted from the
-  fitted files before and after them in injection order; so are failed
-  injections, which also don't count towards the 90%. Settings are fixed
-  (`PEAKGROUPS_SETTINGS`), not tuned; why peakGroups: `DEVELOPMENT.md`.
-  Suggested paper wording: *"Retention times were aligned with the xcms
-  peakGroups method, using compounds detected in at least 90% of the
-  non-blank injections; each injection was aligned by its own loess fit
-  (span 0.3), and blanks were adjusted from the neighbouring injections."*
-- **Alignment, obiwarp** (`alignment=obiwarp`): each file is aligned to one
-  reference QC (the non-flagged sQC nearest the median injection order)
-  separately, with xcms's default obiwarp settings. obiwarp's cut at
-  scan-time gaps is switched off: MRT files have a short lockmass gap every
-  30 s, the first right after scan 1, so with xcms's default only each
-  file's first 0.1 s was aligned. A file obiwarp can't align is excluded,
-  but if more than 5% of a group's files fail, the run stops: that many
-  points to a systematic problem, not bad files.
-- **Grouping**: peak-density `bw` and `binSize` are tuned with IPO on the
-  aligned ltQCs, up to 5 per batch. IPO's search starts at `bw` 0.5-2x the
-  QC peaks' median width and `mzwid` 0.005-0.015 Da rather than its defaults
-  for older HPLC methods (22-38 s, 0.015-0.035 Da). IPO's score assumes
-  every file is the same sample: ltQC is the same material across the study,
-  while sQCs are pooled per batch and differ between batches (used only as a
-  fallback, never mixed with ltQC). Study samples are never used. A group
-  with too few usable QCs gets fixed values previously tuned for the same
-  method.
-- **Blanks** (and failed injections) go through alignment and gap filling
-  but can't make a feature on their own: a feature must be present in ≥ 20%
-  of the files of some non-blank sample type. The `Sample`/`sQC`/`ltQC`
-  count columns leave failed injections out. Every feature still gets blank values for blank
-  filtering later, and a `Blank` column: the number of blank files with a
-  detected (not gap-filled) peak, like xcms's `Sample`/`sQC`/`ltQC` columns.
+  the peak counts of study samples and sQCs. A study sample fails below 25%
+  of it, an sQC or ltQC below 35%: QCs are the same material in every
+  injection, while study samples vary for real. ltQC is checked but doesn't
+  set the reference (a different material); blanks aren't checked. With
+  `flag` (the default) a failed file stays in the feature table but shapes
+  nothing else: it's never a tuning QC or the obiwarp reference, peakGroups
+  adjusts it instead of fitting it, and it can't make a feature qualify.
+  The other files come out as with `exclude`.
+- **Alignment, peakGroups** (default): a first, wide peak-density grouping
+  on the raw RTs finds compounds with a peak in at least 90% of the files
+  (blanks and failed injections left out). Each file with peaks in at least
+  half of them gets its own loess fit (span 0.3) through their RT
+  deviations from the median. Blanks, failed injections and the remaining
+  files are adjusted from the fitted files before and after them in
+  injection order. Settings are fixed (`PEAKGROUPS_SETTINGS`).
+- **Alignment, obiwarp** (`alignment=obiwarp`): each file is aligned
+  separately to one reference QC (the non-flagged sQC nearest the median
+  injection order), with xcms's defaults, except that files aren't cut at
+  scan-time gaps (MRT files have a lockmass gap right after scan 1). A file
+  obiwarp can't align is excluded; if more than 5% fail, the run stops.
+- **Correspondence:** peak-density grouping. `bw` and `binSize` are tuned
+  with IPO on the aligned ltQCs (up to 5 per batch; sQCs only as a
+  fallback, never mixed), with the search starting at `bw` 0.5-2× the QCs'
+  median peak width and `mzwid` 0.005-0.015 Da instead of IPO's defaults
+  for older HPLC methods. A group with too few usable QCs uses the method's
+  `density` values. A feature needs peaks in at least 20% of the files of
+  some sample type; blanks and failed injections don't count towards that,
+  but every feature still gets their values. Then gap filling. The
+  `Sample`/`sQC`/`ltQC`/`Blank` columns count files with a detected peak,
+  leaving failed injections out.
+
+Suggested methods text (for peakGroups; software versions are in
+`run_info`):
+
+> Peaks were detected with the centWave algorithm in xcms; ppm, peak width
+> and mzdiff were optimized with IPO2 on pooled QC injections from batches
+> spread across the study, and the noise and prefilter thresholds were set
+> per method from the noise floor of solvent blanks. Within each analytical
+> batch, a reference peak count was defined as the 75th percentile of the
+> peak counts of the study samples and sQCs. Study samples with fewer than
+> 25%, and QC injections (sQC and ltQC) with fewer than 35%, of this
+> reference were considered failed injections. They were carried through
+> preprocessing without contributing to parameter tuning, alignment or
+> feature definition, and excluded from downstream analysis. Retention
+> times were aligned with the xcms peakGroups method, using compounds
+> detected in at least 90% of the non-blank injections; each injection was
+> aligned by its own loess fit (span 0.3), and blanks and injections with
+> too few of these compounds were adjusted from the neighbouring
+> injections. Peaks were grouped into features by peak density, with
+> bandwidth and m/z bin width optimized with IPO on the long-term QC
+> injections; a feature had to be detected in at least 20% of the
+> injections of at least one sample type. Missing values were filled by
+> integrating the signal in each feature's m/z and retention-time region.
 
 See `DEVELOPMENT.md` for running the tests and the design decisions.

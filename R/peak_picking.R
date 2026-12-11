@@ -1,21 +1,14 @@
 # Peak picking: centWave tuned with IPO2 on a few QC files, then run on
-# every file of a group; both cached.
-#
-# The Bioconductor setup (library(xcms), the IPO2 optimPP() patch) is at the
-# bottom of this file, so the pure functions above it can be sourced and
-# unit-tested without Bioconductor installed.
+# every file of a group; both cached. The Bioconductor setup is at the
+# bottom, so the functions above can be unit-tested without it.
 
-#' Read a cached result only if it was computed from the same inputs.
+#' Read a cached value if it was computed from the same inputs. A value file
+#' without a keyed sidecar (older runs) is reused, with a message.
 #'
-#' The sidecar at `key_path` holds both key and value and is what gets read;
-#' the plain value file (e.g. ipo_params.rds) is written too, for humans.
-#' A value file with no sidecar (written before keys existed) is still
-#' reused, with a message, rather than forcing hours of recomputation.
-#'
-#' @param value_path,key_path Plain cached value and its keyed sidecar.
-#' @param key The current inputs, compared with `identical()`.
-#' @param what Human-readable name for messages.
-#' @return The cached value, or NULL if missing, unreadable, or stale.
+#' @param value_path,key_path Cached value and its keyed sidecar.
+#' @param key Current inputs, compared with `identical()`.
+#' @param what Name for messages.
+#' @return The cached value, or NULL if missing, unreadable or stale.
 read_keyed_cache <- function(value_path, key_path, key, what) {
   if (file.exists(key_path)) {
     stored <- tryCatch(readRDS(key_path), error = function(e) NULL)
@@ -45,9 +38,8 @@ read_keyed_cache <- function(value_path, key_path, key, what) {
   value
 }
 
-#' Write a cached value for `read_keyed_cache()`. The sidecar is written
-#' first and atomically, so an interrupted write never leaves an unkeyed
-#' value that would be mistaken for a legacy cache.
+#' Write a value for `read_keyed_cache()`. The keyed sidecar is written
+#' first, atomically, so an interrupted write never leaves an unkeyed value.
 write_keyed_cache <- function(value, value_path, key_path, key) {
   dir.create(dirname(value_path), recursive = TRUE, showWarnings = FALSE)
   tmp_path <- paste0(key_path, ".tmp")
@@ -56,18 +48,12 @@ write_keyed_cache <- function(value, value_path, key_path, key) {
   saveRDS(value, value_path)
 }
 
-#' Pick a small, representative subset of QC files for IPO2 to tune on.
+#' QC files for IPO2: non-flagged sQC (ltQC if fewer than `min_qc`), spread
+#' across batches and injection order, in one spectrum mode when possible
+#' (IPO2 centroids all files or none).
 #'
-#' - Non-flagged sQC if there are at least `min_qc`, else ltQC, else NULL
-#'   (no tuning: study samples are too heterogeneous to tune on).
-#' - More batches than `n`: one file from each of `n` batches spread over
-#'   time. Otherwise `n` is spread across batches and across each batch's
-#'   injection order.
-#' - Sticks to one spectrum mode (centroid preferred) when that mode alone
-#'   can fill the request, since IPO2 centroids all-or-nothing.
-#'
-#' @param group_sheet Sample sheet rows for one column x polarity group.
-#' @param n Files to select (with many batches: batches to draw one file from).
+#' @param group_sheet Sample sheet rows for one group.
+#' @param n Files to select.
 #' @param min_qc Minimum non-flagged files for a QC type to be used.
 #' @return File paths, or NULL if neither QC type qualifies.
 select_ipo_subset <- function(group_sheet, n = 4, min_qc = 2) {
@@ -102,7 +88,6 @@ select_ipo_subset <- function(group_sheet, n = 4, min_qc = 2) {
       }, character(1)))
     }
 
-    # Otherwise share n out across batches as evenly as possible.
     per_batch_n <- rep(n %/% length(batches), length(batches))
     remainder <- n %% length(batches)
     if (remainder > 0) {
@@ -117,7 +102,6 @@ select_ipo_subset <- function(group_sheet, n = 4, min_qc = 2) {
 
   group_sheet <- group_sheet[!qc_flags(group_sheet[["qc_flagged"]], nrow(group_sheet)), , drop = FALSE]
 
-  # Say so when a type is usable (>= min_qc) but has fewer than n files.
   return_subset <- function(rows, tier_label) {
     picked <- pick_representative(prefer_uniform_mode(rows, n), n)
     if (length(picked) < n) {
@@ -139,20 +123,16 @@ select_ipo_subset <- function(group_sheet, n = 4, min_qc = 2) {
   NULL
 }
 
-#' Tune centWave parameters with IPO2 for one group, cached.
-#'
-#' - Starts from the instrument's entry in R/instrument_params.R, or the
-#'   generic default search space.
-#' - Without enough non-flagged QCs, skips the search and uses the starting
-#'   parameters as-is rather than tuning on heterogeneous study samples.
-#' - The cache is keyed on the subset files, QC availability and search
-#'   space, so re-flagging QCs or changing the subset re-runs the search.
+#' Tune centWave with IPO2 for one group, cached. Starts from the
+#' instrument's entry in R/instrument_params.R; without enough non-flagged
+#' QCs, uses the starting values as-is (study samples are too heterogeneous
+#' to tune on).
 #'
 #' @param group_sheet Sample sheet rows for this group.
-#' @param out_dir Group's output directory (e.g. output/RP_POS).
+#' @param out_dir Group's output directory.
 #' @param ipo_subset_size `n` for `select_ipo_subset()`.
 #' @param fresh If TRUE, delete any cached result and checkpoint first.
-#' @param min_qc Minimum non-flagged files for a QC type to count.
+#' @param min_qc Minimum non-flagged files for a QC type.
 #' @return An xcms::CentWaveParam.
 run_ipo_optimization <- function(group_sheet, out_dir, ipo_subset_size = 4, fresh = FALSE, min_qc = 2) {
   params_path <- file.path(out_dir, "ipo_params.rds")
@@ -240,8 +220,7 @@ run_ipo_optimization <- function(group_sheet, out_dir, ipo_subset_size = 4, fres
   )
   on.exit(options(old_opts), add = TRUE)
 
-  # A checkpoint from different inputs isn't comparable (its score came from
-  # other files), so drop it. One with no key predates keys and is kept.
+  # A checkpoint from other inputs isn't comparable; one without a key is kept.
   checkpoint <- if (file.exists(checkpoint_path)) tryCatch(readRDS(checkpoint_path), error = function(e) NULL)
   if (file.exists(checkpoint_path)) {
     stale <- is.null(checkpoint) || ("key" %in% names(checkpoint) && !identical(checkpoint$key, cache_key))
@@ -294,8 +273,6 @@ run_ipo_optimization <- function(group_sheet, out_dir, ipo_subset_size = 4, fres
 
 #' Read files (centroiding profile-mode ones) and run findChromPeaks().
 #'
-#' @param filepaths mzML file paths.
-#' @param centwave_param xcms::CentWaveParam.
 #' @param spectrum_modes "profile"/"centroid"/NA per file; NULL = all NA.
 #' @return An XCMSnExp with peaks picked.
 pick_peaks <- function(filepaths, centwave_param, spectrum_modes = NULL) {
@@ -310,13 +287,11 @@ pick_peaks <- function(filepaths, centwave_param, spectrum_modes = NULL) {
   xcms::findChromPeaks(raw_data, param = centwave_param, BPPARAM = bp_workers())
 }
 
-#' `pick_peaks()` with an on-disk cache, so a resumed run skips batches
-#' already picked. The cache is reused only if `filepaths`, `centwave_param`
-#' and `spectrum_modes` are `identical()` to what it was built from; it's
-#' written atomically and an unreadable cache is simply recomputed.
+#' `pick_peaks()` with an on-disk cache, reused only if `filepaths`,
+#' `centwave_param` and `spectrum_modes` are identical to the cached ones.
 #'
 #' @param filepaths,centwave_param,spectrum_modes Passed to `pick_fn()`.
-#' @param cache_path Cache file, e.g. `file.path(out_dir, "picked_peaks.rds")`.
+#' @param cache_path Cache file.
 #' @param fresh If TRUE, delete any existing cache first.
 #' @param pick_fn Called on a cache miss; overridable for tests.
 #' @return An XCMSnExp with peaks picked.
@@ -363,20 +338,15 @@ pick_peaks_cached <- function(filepaths, centwave_param, spectrum_modes, cache_p
   xdata
 }
 
-# --- Bioconductor setup (kept last, see file header) ---
-#
-# IPO2 here is gitlab.com/CarlBrunius/IPO2 (Nelder-Mead via nloptr), not the
-# unrelated github.com/wmoldham/IPO2. Install with
-# renv::install("gitlab::CarlBrunius/IPO2") plus nloptr, which it needs but
-# doesn't declare.
-
-# IPO2 calls xcms functions unqualified, which only works with xcms attached.
+# --- Bioconductor setup ---
+# IPO2 is gitlab.com/CarlBrunius/IPO2 (Nelder-Mead via nloptr), not
+# github.com/wmoldham/IPO2. It calls xcms functions unqualified.
 library(xcms)
 
-# Patched IPO2 optimPP(): IPO2 reads files with no centroiding step, so
-# profile data is centroided here when run_ipo_optimization() sets the
-# xcms_pipeline.centroid_ipo_input option. Also checkpoints the best score
-# so far, so an interrupted search restarts from it (nloptr can't resume).
+# Patched IPO2 optimPP(): centroids profile-mode input when
+# run_ipo_optimization() asks for it (IPO2 reads files without centroiding),
+# and checkpoints the best score so an interrupted search can restart from
+# it (nloptr can't resume).
 patched_optimPP <- function(x0, files, optimVars, customParam, verbose = TRUE) {
   if (verbose) cat("\nParameter values:", x0, "\n")
 

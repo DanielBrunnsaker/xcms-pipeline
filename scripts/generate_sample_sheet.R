@@ -1,10 +1,7 @@
-# Generate a starting sample sheet from mzML filenames. Review it by hand
-# before running the pipeline.
+# Generate a starting sample sheet from mzML filenames; review it by hand.
 #
-# Usage:
-#   Rscript scripts/generate_sample_sheet.R <folder>
-#
-# <folder> holds the .mzML files (subfolders are fine). Writes
+# Usage: Rscript scripts/generate_sample_sheet.R <folder>
+# <folder> holds the .mzML files (subfolders fine); writes
 # <folder>/metadata/sample_sheet.xlsx.
 
 source("R/acquisition_time.R")

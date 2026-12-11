@@ -1,6 +1,4 @@
-# Per-sample summary of every check the pipeline runs: one row per file in a
-# column x polarity group, written as sample_qc.csv. This is the first file
-# to open after a run.
+# Per-sample summary of every check (sample_qc.csv), one row per file.
 
 #' Add `text` to `notes[where]`, after any note already there.
 append_note <- function(notes, where, text) {
@@ -8,15 +6,12 @@ append_note <- function(notes, where, text) {
   notes
 }
 
-#' Combine the failed-injection check, the alignment log and the feature
-#' table's detected/filled counts into one row per file.
+#' One row per file from the injection check, the alignment log and the
+#' feature table; columns of steps that didn't run are NA.
 #'
-#' Later steps may be missing (`injection_check = stop`, or a group that
-#' failed): their columns are then NA.
-#'
-#' @param injection `check_injections()` result, every file in the group.
-#' @param alignment_log `align_group()`'s log, or NULL.
-#' @param feature_table `build_feature_table()` result, or NULL.
+#' @param injection check_injections() result, every file in the group.
+#' @param alignment_log align_group()'s log, or NULL.
+#' @param feature_table build_feature_table() result, or NULL.
 #' @param final_filepaths Files in the feature table, in column order.
 #' @return data.frame, one row per file.
 build_sample_qc <- function(injection, alignment_log = NULL, feature_table = NULL, final_filepaths = character(0)) {
@@ -49,8 +44,7 @@ build_sample_qc <- function(injection, alignment_log = NULL, feature_table = NUL
     excluded <- qc$alignment_status %in% "excluded"
     qc$notes <- append_note(qc$notes, excluded, paste("alignment failed:", alignment_log$reason[m][excluded]))
     qc$notes <- append_note(qc$notes, qc$shift_flagged %in% TRUE, "large retention-time shift, check alignment")
-    # peakGroups: a file with too few peak groups to fit on its own (blanks
-    # and failed injections are adjusted anyway).
+    # Blanks and failed injections are adjusted anyway.
     few_groups <- qc$alignment_status %in% "adjusted" & qc$sample_type != "Blank" & qc$injection_status != "failed"
     qc$notes <- append_note(qc$notes, few_groups, "few alignment compounds: adjusted from the files around it")
   }

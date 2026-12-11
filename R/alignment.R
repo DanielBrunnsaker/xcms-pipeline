@@ -1,62 +1,31 @@
-# Retention-time alignment of a group: peakGroups (default) or obiwarp,
-# chosen per run (scripts/run_peak_picking.R, `alignment`). Settings are
-# fixed, not tuned. Both write alignment_log.csv and flag unusually large
-# shifts. Why peakGroups by default: DEVELOPMENT.md, "RP is aligned with
-# peakGroups".
+# Retention-time alignment: peakGroups (default) or obiwarp, with fixed
+# settings (DEVELOPMENT.md). Both write alignment_log.csv.
 
 ALIGNMENT_SHIFT_FACTOR <- 4 # flag max RT shift above this multiple of the batch's 75th percentile
-# Stop if obiwarp fails for more than this share of a group's files (and more
-# than one): that many points to a systematic problem, not bad files.
-ALIGNMENT_MAX_FAILED_FRACTION <- 0.05
-# obiwarp's rtimeDifferenceThreshold: scan-time gaps above this multiple of
-# the median scan interval cut the file. Effectively never (see
-# robust_adjust_rtime()); xcms's default is 5.
-OBIWARP_GAP_THRESHOLD <- 1e6
+ALIGNMENT_MAX_FAILED_FRACTION <- 0.05 # stop if obiwarp fails for more files: a systematic problem
+OBIWARP_GAP_THRESHOLD <- 1e6 # never cut files at scan-time gaps (robust_adjust_rtime()); xcms default 5
 
-# peakGroups settings (align_peakgroups()). Chosen on OPTIMA RP
-# (2026-12-10).
 PEAKGROUPS_SETTINGS <- list(
-  # loess span: share of the peak groups each point of a file's curve uses.
-  # IPO's range is 0.1-0.3 and xcms's default 0.2; 0.3 gave the tightest
-  # tail on held-out compounds in RP NEG, 0.1 bent files.
-  span = 0.3,
-  # A peak group needs peaks in this share of the fitted files (xcms's
-  # minFraction default).
-  min_fraction = 0.9,
-  # ...and at most this share of the fitted files as extra peaks (a second
-  # peak in a file). xcms's extraPeaks is a count over all files, default 1,
-  # which in thousands of files would exclude nearly every group.
-  extra_peaks_share = 0.1,
-  # First grouping, on the RTs before alignment, to find the peak groups:
-  # bw in median peak widths, wide enough to bridge the drift (RP: a few
-  # seconds, some files up to 6 s); m/z bin in Da.
-  first_bw_factor = 2,
-  first_bin_size = 0.015,
-  # A file is fitted only if it has peaks in at least this share of the
-  # peak groups; others (and blanks) are adjusted from the fitted files
-  # before and after them in injection order. One file with very few groups
-  # would otherwise make xcms change the fit for every file.
-  min_file_group_share = 0.5,
-  # Stop if fewer peak groups than this are found.
-  min_groups = 50
+  span = 0.3, # loess span (IPO's range 0.1-0.3, xcms default 0.2)
+  min_fraction = 0.9, # a peak group needs peaks in this share of the fitted files...
+  extra_peaks_share = 0.1, # ...and extra peaks in at most this share (xcms's extraPeaks is a count)
+  first_bw_factor = 2, # first grouping bw, in median peak widths: bridges drift before alignment
+  first_bin_size = 0.015, # first grouping m/z bin (Da)
+  min_file_group_share = 0.5, # a file is fitted only with peaks in this share of the groups
+  min_groups = 50 # stop below this many peak groups
 )
 
-#' Align a group, write alignment_log.csv and flag large shifts.
+#' Align a group, flag large shifts and write alignment_log.csv.
 #'
-#' - "peakgroups": align_peakgroups(); every file is kept. Blanks and failed
-#'   injections (`sheet$failed_injection`) don't shape the fit; they're
-#'   adjusted from the files around them.
-#' - "obiwarp": each file against one reference QC (center_sample_index()),
-#'   with xcms's default obiwarp settings; a file obiwarp can't align is
-#'   dropped. At most 4 workers: each holds a copy of the whole group.
+#' peakgroups keeps every file; obiwarp drops files it can't align and uses
+#' at most 4 workers (each holds a copy of the group).
 #'
 #' @param xdata XCMSnExp with peaks picked, not aligned.
-#' @param sheet Sample sheet rows in xdata's file order (sample_type,
-#'   injection_order, qc_flagged, batch, failed_injection).
+#' @param sheet Sample sheet rows in xdata's file order.
 #' @param method "peakgroups" or "obiwarp".
-#' @param out_dir If given, alignment_log.csv is written there.
-#' @return list(xdata; kept_idx = input indices of the files kept; log).
-#'   Callers must filter their other per-file vectors by `kept_idx`.
+#' @param out_dir Where to write alignment_log.csv (NULL = don't).
+#' @return list(xdata, kept_idx, log). Filter other per-file vectors by
+#'   `kept_idx`.
 align_group <- function(xdata, sheet, method = "peakgroups", out_dir = NULL) {
   result <- if (method == "obiwarp") {
     center <- center_sample_index(sheet$sample_type, sheet$injection_order, sheet$qc_flagged)
@@ -68,12 +37,10 @@ align_group <- function(xdata, sheet, method = "peakgroups", out_dir = NULL) {
   result
 }
 
-#' Choose the obiwarp reference file: the non-flagged sQC (else ltQC) whose
-#' injection order is closest to the whole group's median, i.e. a vetted
-#' file in the middle of the run.
+#' obiwarp reference: the non-flagged sQC (else ltQC) closest to the median
+#' injection order.
 #'
-#' @param sample_types,injection_order One value per file, in xdata order.
-#' @param qc_flagged Logical per file; NULL/NA = not flagged.
+#' @param qc_flagged Logical per file (NULL/NA = not flagged).
 #' @return list(idx, type), or NULL if there is no usable QC.
 select_center_sample <- function(sample_types, injection_order, qc_flagged = NULL) {
   qc_flagged <- qc_flags(qc_flagged, length(sample_types))
@@ -94,11 +61,10 @@ select_center_sample <- function(sample_types, injection_order, qc_flagged = NUL
   NULL
 }
 
-#' Index of the obiwarp reference file ("center sample"), logged: the QC
-#' chosen by `select_center_sample()`, else xcms's positional middle file.
+#' Index of the obiwarp reference (select_center_sample()), else the
+#' positional middle file. Logged.
 #'
-#' @param sample_types,injection_order,qc_flagged One value per file.
-#' @return Integer index (ObiwarpParam's centerSample slot only accepts integers).
+#' @return Integer (ObiwarpParam's centerSample needs one).
 center_sample_index <- function(sample_types, injection_order, qc_flagged = NULL) {
   middle <- as.integer(floor(stats::median(seq_along(sample_types))))
   center <- select_center_sample(sample_types, injection_order, qc_flagged)
@@ -113,14 +79,11 @@ center_sample_index <- function(sample_types, injection_order, qc_flagged = NULL
   center$idx
 }
 
-#' Stop when obiwarp failed for more than `max_fraction` of the files (and
-#' more than one). Excluding a few bad files is fine, but that many points
-#' to a systematic problem: a scan-time gap setting once made 80 QCs fail,
-#' and excluding them hid it.
+#' Stop if obiwarp failed for more than `max_fraction` of the files (and more
+#' than one): that points to a systematic problem, not bad files.
 #'
 #' @param failed Logical per aligned (non-reference) file.
 #' @param reasons,files Failure reason and file name per file.
-#' @param max_fraction Allowed share of failed files.
 check_alignment_failures <- function(failed, reasons, files, max_fraction = ALIGNMENT_MAX_FAILED_FRACTION) {
   n_failed <- sum(failed)
   if (n_failed > 1 && n_failed > max_fraction * length(failed)) {
@@ -136,30 +99,20 @@ check_alignment_failures <- function(failed, reasons, files, max_fraction = ALIG
   invisible(n_failed)
 }
 
-#' Obiwarp-align each file against the reference separately, dropping
-#' files that fail instead of failing the whole group.
+#' obiwarp, each file against the reference separately; a file that fails is
+#' dropped instead of failing the group.
 #'
 #' xcms's obiwarp has open bugs (github.com/sneumann/xcms/issues/366, #242)
-#' that a few files can trigger, and a bulk adjustRtime() call stops on the
-#' first failure. Results are the same as the bulk call: each file is only
-#' ever aligned against the reference's profile. The cost is rebuilding the
-#' reference profile once per file.
+#' that a few files trigger, and a bulk adjustRtime() stops at the first.
+#' Results equal the bulk call: each file is aligned only against the
+#' reference. Scan-time gaps are never cut (OBIWARP_GAP_THRESHOLD): Waters
+#' MRT files have a lockmass gap after scan 1 (DEVELOPMENT.md).
 #'
-#' obiwarp normally keeps only the part of a file before its first scan-time
-#' gap (> 5x the median scan interval). Waters MRT files have a short gap
-#' every 30 s, the first after scan 1 (lockmass), so every file was cut to
-#' its first 0.1 s: files weren't aligned, and a file whose first scans were
-#' timed differently from the reference's failed ("start_idx:end_idx:
-#' argument of length 0"). Gaps are therefore never cut here; obiwarp's
-#' alignment bridges them.
-#'
-#' @param xdata XCMSnExp with peaks picked, not yet adjusted.
+#' @param xdata XCMSnExp with peaks picked, not aligned.
 #' @param obiwarp_param xcms::ObiwarpParam with `centerSample` set.
 #' @param n_workers Parallel workers (each holds a copy of `xdata`).
-#' @return list(xdata = reference + aligned files, in input order;
-#'   kept_idx = their indices in the input, for filtering other per-file
-#'   vectors; log = one row per input file: file, filepath, status
-#'   (reference/aligned/excluded), reason, median_shift_s, max_shift_s).
+#' @return list(xdata = kept files, in input order; kept_idx; log = one row
+#'   per input file: status reference/aligned/excluded, reason, shifts).
 robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker_count()) {
   filepaths <- xcms::fileNames(xdata)
   n_files <- length(filepaths)
@@ -167,28 +120,24 @@ robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker
   center_idx <- obiwarp_param@centerSample
   obiwarp_param@rtimeDifferenceThreshold <- OBIWARP_GAP_THRESHOLD
   candidate_idx <- setdiff(seq_len(n_files), center_idx)
-  # Used to catch results that don't error but have the wrong length.
   spectra_per_file <- tabulate(xcms::fromFile(xdata), nbins = n_files)
 
   align_one <- function(i) {
     pair_idx <- sort(c(center_idx, i))
     pair_xdata <- xcms::filterFile(xdata, file = pair_idx)
     pair_param <- obiwarp_param
-    # The reference's position within the 2-file pair.
     pair_param@centerSample <- match(center_idx, pair_idx)
 
     result <- tryCatch(xcms::adjustRtime(pair_xdata, param = pair_param), error = function(e) e)
     if (inherits(result, "error")) {
       return(list(ok = FALSE, reason = conditionMessage(result)))
     }
-    # bySample = TRUE gives one vector per file; the default is one flat vector.
     adjusted <- xcms::adjustedRtime(result, bySample = TRUE)
     candidate_rt <- adjusted[[match(i, pair_idx)]]
     reference_rt <- adjusted[[match(center_idx, pair_idx)]]
 
-    # Obiwarp can also "succeed" with a wrong-length result. Caught here,
-    # per file; later it would fail as an opaque "'y' must be one longer
-    # than 'x'" that can't be traced to a file.
+    # obiwarp can "succeed" with a wrong-length result, which would later fail
+    # without naming the file.
     if (length(candidate_rt) != spectra_per_file[i]) {
       return(list(ok = FALSE, reason = sprintf(
         "adjusted rtime length mismatch (got %d values, expected %d spectra)",
@@ -240,7 +189,6 @@ robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker
   final_xdata <- xcms::filterFile(xdata, file = kept_idx)
   xcms::adjustedRtime(final_xdata) <- adjusted_rt[kept_idx]
 
-  # How far alignment moved each file (see flag_alignment_shifts()).
   raw_rt <- xcms::rtime(xdata, bySample = TRUE, adjusted = FALSE)
   shift <- lapply(seq_len(n_files), function(i) {
     if (i %in% kept_idx) abs(adjusted_rt[[i]] - raw_rt[[i]]) else NA_real_
@@ -259,16 +207,13 @@ robust_adjust_rtime <- function(xdata, obiwarp_param, n_workers = default_worker
   list(xdata = final_xdata, kept_idx = kept_idx, log = log)
 }
 
-#' Flag files whose maximum retention-time shift is more than `factor` times
-#' the 75th percentile of the other aligned files in their batch (the
-#' reference, shifted 0, is left out). Diagnostic only: flagged files are
-#' kept, since a large shift can be genuine.
+#' Flag files whose maximum RT shift exceeds `factor` times the 75th
+#' percentile of the other aligned files in their batch. Diagnostic only: a
+#' large shift can be genuine.
 #'
-#' @param log `robust_adjust_rtime()`'s log.
 #' @param batches Batch per log row; NULL = one batch.
-#' @param factor Flag above this multiple of the batch reference.
-#' @param min_files Minimum aligned files a batch needs for a reference.
-#' @return `log` with `shift_reference_s` and `shift_flagged` added.
+#' @param min_files Aligned files a batch needs for a reference.
+#' @return `log` with `shift_reference_s` and `shift_flagged`.
 flag_alignment_shifts <- function(log, batches = NULL, factor = ALIGNMENT_SHIFT_FACTOR, min_files = 3) {
   if (is.null(batches)) batches <- rep("__all__", nrow(log))
   log$shift_reference_s <- NA_real_
@@ -284,12 +229,12 @@ flag_alignment_shifts <- function(log, batches = NULL, factor = ALIGNMENT_SHIFT_
   log
 }
 
-#' Flag unusual shifts in an alignment log (flag_alignment_shifts()), warn
-#' about flagged and excluded files, and write alignment_log.csv.
+#' Flag large shifts, warn about flagged and excluded files, and write
+#' alignment_log.csv.
 #'
-#' @param log robust_adjust_rtime()'s or peakgroups_alignment_log()'s log.
-#' @param out_dir If given, alignment_log.csv is written there.
-#' @param batches Batch per file, for flag_alignment_shifts().
+#' @param log From robust_adjust_rtime() or peakgroups_alignment_log().
+#' @param out_dir Where to write alignment_log.csv (NULL = don't).
+#' @param batches Batch per file.
 #' @return `log` with the shift flags.
 report_alignment <- function(log, out_dir = NULL, batches = NULL) {
   log <- flag_alignment_shifts(log, batches)
@@ -321,32 +266,23 @@ report_alignment <- function(log, out_dir = NULL, batches = NULL) {
   log
 }
 
-#' xcms's peakGroups `extraPeaks` (a count over all fitted files) from a
-#' share of the files.
+#' xcms's peakGroups `extraPeaks` (a count of files) from a share of the files.
 peakgroups_extra_peaks <- function(n_files, share) {
   max(1L, as.integer(ceiling(share * n_files)))
 }
 
-#' Which files have peaks in at least `min_share` of the peak groups, so can
-#' be fitted on their own.
-#'
-#' @param pgm Peak groups x files (NA = no peak).
-#' @return Logical per column.
+#' Which files (columns of `pgm`, NA = no peak) have peaks in at least
+#' `min_share` of the peak groups.
 files_with_enough_groups <- function(pgm, min_share) {
   colMeans(!is.na(pgm)) >= min_share
 }
 
-#' Peak groups for peakGroups alignment: a first, wide peak-density grouping
-#' on the RTs before alignment (blanks can't form a group), then xcms's
-#' choice of groups with peaks in at least `min_fraction` of the candidate
-#' files and few extra peaks (adjustRtimePeakGroups()).
+#' Peak groups for peakGroups alignment: a wide first grouping on the raw RTs
+#' over `candidates`, then xcms's adjustRtimePeakGroups().
 #'
-#' @param xdata XCMSnExp with peaks, not aligned.
 #' @param candidates Indices of the files the groups are defined on.
-#' @param settings PEAKGROUPS_SETTINGS.
 #' @param peak_width Median peak width (s).
-#' @return Matrix, groups x `candidates`: raw RTs, NA = no peak (0 rows if
-#'   none).
+#' @return Groups x `candidates` matrix of raw RTs (NA = no peak).
 peakgroups_matrix <- function(xdata, candidates, settings, peak_width) {
   groups <- rep(NA_character_, length(xcms::fileNames(xdata)))
   groups[candidates] <- "fit"
@@ -362,17 +298,13 @@ peakgroups_matrix <- function(xdata, candidates, settings, peak_width) {
   if (is.null(pgm)) matrix(numeric(0), 0, length(candidates)) else pgm
 }
 
-#' peakGroups alignment's adjusted scan times: xcms's loess fit per fitted
-#' file (do_adjustRtime_peakGroups()); every other file is adjusted from the
-#' fitted files before and after it in injection order (xcms's subsetAdjust
-#' "average"). xcms takes neighbours by file position, so files are handed
-#' to it in injection order, whatever the data's file order.
+#' Adjusted scan times: xcms's loess fit per fitted file; other files are
+#' adjusted from the fitted files around them (subsetAdjust "average"). xcms
+#' takes neighbours by file position, so files are passed in injection order.
 #'
 #' @param raw Scan times per file before alignment, in data order.
-#' @param pgm Peak groups x fitted files (raw RTs), columns in `fitted` order.
+#' @param pgm Peak groups x fitted files, columns in `fitted` order.
 #' @param fitted Indices of the fitted files.
-#' @param injection_order Per file.
-#' @param span loess span.
 #' @return Adjusted scan times per file, in data order.
 peakgroups_adjusted_rtime <- function(raw, pgm, fitted, injection_order, span) {
   ord <- order(injection_order)
@@ -386,14 +318,12 @@ peakgroups_adjusted_rtime <- function(raw, pgm, fitted, injection_order, span) {
   out
 }
 
-#' Alignment log for peakGroups, in align_group()'s format: status
-#' "aligned" (fitted on its own) or "adjusted" (from the fitted files
-#' around it, with the reason), and the shift per file.
+#' peakGroups alignment log: status "aligned" (fitted) or "adjusted" (from
+#' the fitted files around it, with the reason), and the shift per file.
 #'
 #' @param raw,adjusted Scan times per file before and after alignment.
-#' @param fitted Indices of the fitted files.
-#' @param group_share Per file, the share of peak groups it has peaks in
-#'   (NA for blanks and failed injections).
+#' @param group_share Per file, share of peak groups with a peak (NA if not
+#'   a candidate).
 #' @param failed Logical per file: failed injection.
 peakgroups_alignment_log <- function(filepaths, raw, adjusted, fitted, sample_types, group_share, min_share,
                                      failed = rep(FALSE, length(filepaths))) {
@@ -423,19 +353,15 @@ peakgroups_alignment_log <- function(filepaths, raw, adjusted, fitted, sample_ty
   )
 }
 
-#' Align a group with peakGroups (xcms's original method), fitting each
-#' non-blank file on its own: compounds with peaks in nearly all files
-#' (peakgroups_matrix()), and per file a smooth curve through their RT
-#' deviations from the median (peakgroups_adjusted_rtime()). Blanks, failed
-#' injections, and files with peaks in too few of the groups are adjusted
-#' from the fitted files around them; the first two don't count towards the
-#' peak groups either.
+#' Align with peakGroups, one loess fit per file (DEVELOPMENT.md).
+#'
+#' Blanks and failed injections don't define the peak groups. They, and files
+#' with peaks in too few groups (one such file would change every file's fit
+#' in xcms), are adjusted from the fitted files around them.
 #'
 #' @param xdata XCMSnExp with peaks picked, not aligned.
-#' @param sample_types,injection_order Per file.
 #' @param failed Logical per file: failed injection.
-#' @param settings PEAKGROUPS_SETTINGS.
-#' @return list(xdata, kept_idx = every file, log), as robust_adjust_rtime().
+#' @return list(xdata, kept_idx = every file, log).
 align_peakgroups <- function(xdata, sample_types, injection_order, failed = rep(FALSE, length(sample_types)),
                              settings = PEAKGROUPS_SETTINGS) {
   filepaths <- xcms::fileNames(xdata)

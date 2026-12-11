@@ -1,10 +1,8 @@
-# Provenance for a pipeline run: which code, settings and package versions
-# produced an output folder -- what a methods section (or a reviewer, or
-# you in a year) needs to reproduce it.
+# Run provenance (code, settings, package versions) and command-line
+# arguments.
 
-#' The git commit the running code came from: the image's baked-in
-#' XCMS_PIPELINE_COMMIT (see Dockerfile), else `git describe` when run from
-#' a checkout, else "unknown".
+#' Git commit of the running code: XCMS_PIPELINE_COMMIT (set in the Docker
+#' image), else `git describe`, else "unknown".
 pipeline_commit <- function() {
   commit <- Sys.getenv("XCMS_PIPELINE_COMMIT", unset = "")
   if (nzchar(commit) && commit != "unknown") {
@@ -17,12 +15,11 @@ pipeline_commit <- function() {
   if (length(out) == 1 && nzchar(out)) out else "unknown"
 }
 
-#' Write a run_info text file: timestamp, commit, command-line arguments,
-#' effective settings, key package versions, and the full sessionInfo().
+#' Write a run_info file: timestamp, commit, arguments, settings, package
+#' versions and sessionInfo().
 #'
-#' @param path File to write.
 #' @param args Raw command-line arguments.
-#' @param settings Named list of effective settings (after defaults).
+#' @param settings Named list of effective settings.
 write_run_info <- function(path, args, settings) {
   key_packages <- c("xcms", "MSnbase", "mzR", "IPO2", "IPO", "BiocParallel", "nloptr", "readxl", "writexl")
   versions <- vapply(key_packages, function(p) {
@@ -49,13 +46,12 @@ write_run_info <- function(path, args, settings) {
   invisible(path)
 }
 
-#' Read `key=value` command-line arguments over `defaults`. A default's type
-#' (integer, logical, character) sets how its value is read; `choices` lists
-#' the allowed values of a character setting. Anything else stops the run.
+#' Read `key=value` arguments over `defaults`; each default's type sets how
+#' its value is read. Unknown keys and invalid values stop the run.
 #'
-#' @param args Character vector, e.g. c("alignment=obiwarp", "fresh=true").
+#' @param args e.g. c("alignment=obiwarp", "fresh=true").
 #' @param defaults Named list of default values.
-#' @param choices Named list of allowed values, per character setting.
+#' @param choices Named list of allowed values per character setting.
 #' @return `defaults` with the given values.
 parse_named_args <- function(args, defaults, choices = list()) {
   usage <- paste(sprintf("%s=%s", names(defaults), vapply(defaults, format, "")), collapse = " ")

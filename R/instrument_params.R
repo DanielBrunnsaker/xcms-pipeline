@@ -1,29 +1,17 @@
-# CentWave starting values and IPO2 search bounds per instrument x column x
-# polarity. Edit here to add or tune instruments; unlisted combinations use
-# default_ipo2_search_space().
+# centWave starting values and IPO2 search bounds per instrument x column x
+# polarity; unlisted combinations use default_ipo2_search_space().
 #
-# Each entry:
-# - starting_values: ppm, peakwidth c(min, max), snthresh, prefilter
-#   c(k, int), mzdiff, noise. Seeds the IPO2 search and is used as-is by the
-#   QC check.
-# - bounds: c(lower, upper) for each searched parameter (min_peakwidth,
-#   max_peakwidth, mzdiff, ppm).
-# - density (optional): list(bw, binSize), peak-density values for a group
-#   with too few usable QCs to tune them. Copy them from a good QC-tuned
-#   run's density_params.rds of the same method (README, "What to modify").
-#   Unset: such a group stops instead.
+# - starting_values: seed the IPO2 search; used as-is by the QC check.
+#   noise, prefilter and snthresh aren't searched (DEVELOPMENT.md).
+# - bounds: c(lower, upper) per searched parameter.
+# - density (optional): list(bw, binSize) for a group with too few QCs to
+#   tune grouping; unset, such a group stops (README, "What to modify").
 
 INSTRUMENT_PARAMS <- list(
   MRT = list(
     RP = list(
-      # Rounded mean of 3 IPO2 runs on MRT/RP/POS (batches B5W17, B6W18,
-      # B7W19). max_peakwidth varied a lot (15.8-36.4); revisit with more
-      # batches. NEG reuses the POS peak-shape values.
-      # Intensity cutoffs (blank noise floor, OPTIMA study, 2026-12-10):
-      # POS `noise` and `prefilter` sit inside the blanks' background (40%
-      # of blank centroids below `noise`, 36% above the prefilter
-      # intensity); kept. NEG's background is about half of POS's, so its
-      # cutoffs are set to the same blank shares (39% and 36%).
+      # Peak shape: rounded mean of 3 IPO2 runs on RP POS; NEG reuses it.
+      # noise/prefilter: blank noise floor, 2026-12-10 (NEG's is about half).
       POS = list(
         starting_values = list(
           ppm = 5, peakwidth = c(3, 28), snthresh = 10,
@@ -48,27 +36,17 @@ INSTRUMENT_PARAMS <- list(
       )
     ),
     HILIC = list(
-      # Intensity cutoffs (blank noise floor, OPTIMA HILIC POS,
-      # 2026-12-10): below the blanks' background (19% of blank centroids
-      # below `noise`, 72% above the prefilter intensity), more permissive
-      # than RP; kept, erring low. All methods: `noise` below the median
-      # blank centroid, prefilter intensity at most ~1.6x it.
-      # Peak width and ppm start from the IPO2 result on OPTIMA HILIC POS
-      # (2026-12-10, rounded: min_peakwidth 4, max_peakwidth 28, ppm 16.4).
-      # That run hit the min_peakwidth upper bound (then 4) and came close to
-      # the ppm one (then 18), so both are widened. min_peakwidth stops at
-      # 6 s, the median HILIC peak width (vs ~3.5 s on the 6-min RP
-      # gradient): a minimum above the typical peak would miss real peaks.
-      # max_peakwidth's lower bound is 10 so the search can't propose a max
-      # below the min.
+      # noise/prefilter: blank noise floor, HILIC POS, 2026-12-10.
+      # Peak width and ppm: IPO2 result on HILIC POS, 2026-12-10, with the
+      # bounds it reached widened. min_peakwidth stops at the median HILIC
+      # peak width (6 s); max_peakwidth starts above it.
       starting_values = list(
         ppm = 16, peakwidth = c(4, 28), snthresh = 10,
         prefilter = c(5, 15000), mzdiff = -0.001, noise = 10000
       ),
       bounds = list(
         min_peakwidth = c(0.5, 6), max_peakwidth = c(10, 45),
-        # IPO2::optimXCMS() needs the start strictly inside the bounds, so
-        # the lower bound sits just below the -0.001 start.
+        # optimXCMS() needs the start strictly inside the bounds.
         mzdiff = c(-0.0015, 0.01), ppm = c(5, 25)
       ),
       density = NULL # TODO: from a QC-tuned MRT/HILIC run
@@ -97,17 +75,13 @@ group_instrument <- function(sheet) {
   if (length(values) == 0) NA_character_ else values[1]
 }
 
-#' Look up the config for an instrument x column x polarity combination
-#' (case-insensitive). A column-level entry (like MRT/HILIC) applies to
-#' both polarities.
-#' - Returns NULL if nothing is configured; the caller uses generic defaults.
-#' - Warns on an unknown instrument, column or polarity (likely a typo), but
-#'   not on an entry deliberately left NULL (not yet tuned).
+#' Config for an instrument x column x polarity (case-insensitive); a
+#' column-level entry applies to both polarities. Warns on unknown names
+#' (likely typos), not on entries left NULL (not yet tuned).
 #'
-#' @param instrument Instrument name (e.g. "MRT"), or NA.
-#' @param column Chromatography column (e.g. "RP", "HILIC").
-#' @param polarity "POS" or "NEG".
-#' @return list(starting_values, bounds), or NULL.
+#' @param instrument Instrument name, or NA.
+#' @param column,polarity e.g. "RP", "POS".
+#' @return An INSTRUMENT_PARAMS entry, or NULL.
 get_instrument_params <- function(instrument, column, polarity) {
   if (is.na(instrument)) {
     return(NULL)
@@ -133,12 +107,12 @@ get_instrument_params <- function(instrument, column, polarity) {
   }
   column_entry <- instrument_entry[[column_match[1]]]
 
-  # Column-level entry (no polarity split), e.g. MRT/HILIC.
+  # Column-level entry (no polarity split).
   if (!is.null(column_entry$starting_values)) {
     return(column_entry)
   }
 
-  # Polarity-specific entry, e.g. MRT/RP/POS (may be NULL: not yet tuned).
+  # Polarity entry (NULL: not yet tuned).
   polarity_match <- names(column_entry)[toupper(names(column_entry)) == toupper(polarity)]
   if (length(polarity_match) > 0) {
     return(column_entry[[polarity_match[1]]])
@@ -151,10 +125,8 @@ get_instrument_params <- function(instrument, column, polarity) {
   NULL
 }
 
-#' Build a CentWaveParam from a config's `starting_values`; other fields keep
-#' xcms defaults.
-#'
-#' @param starting_values `starting_values` list from an INSTRUMENT_PARAMS entry.
+#' CentWaveParam from a config's `starting_values`; other fields keep xcms
+#' defaults.
 build_centwave_param <- function(starting_values) {
   sv <- starting_values
   xcms::CentWaveParam(
@@ -167,10 +139,9 @@ build_centwave_param <- function(starting_values) {
   )
 }
 
-#' Convert a config entry into the inputs `IPO2::optimXCMS()` expects. The
-#' bounds names already match its `optimVars` names.
+#' Inputs for `IPO2::optimXCMS()` from a get_instrument_params() entry; the
+#' bounds' names are its `optimVars`.
 #'
-#' @param instrument_config Entry from `get_instrument_params()`.
 #' @return list(cwParam, optimVars, lower, upper).
 build_ipo2_search_space <- function(instrument_config) {
   b <- instrument_config$bounds

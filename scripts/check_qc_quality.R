@@ -1,10 +1,7 @@
-# Flags failed QC injections (sQC and ltQC) before run_peak_picking.R, so IPO
-# never tunes on one. Rule: check_qc_quality() (R/injection_check.R).
+# Step 2: flag failed QC injections before step 3, so IPO never tunes on one.
+# Writes qc_flagged, qc_peak_ratio and qc_flag_reason into the sample sheet.
 #
-# Usage:
-#   Rscript scripts/check_qc_quality.R <folder>
-#
-# Writes `qc_flagged`, `qc_peak_ratio` and `qc_flag_reason` into the sheet.
+# Usage: Rscript scripts/check_qc_quality.R <folder>
 
 source("R/sample_sheet.R")
 source("R/spectrum_mode.R")
@@ -42,8 +39,6 @@ for (group_name in names(groups)) {
     message(sprintf("\n=== %s: fewer than 2 QC files, skipped ===", group_name))
     next
   }
-  # Study samples in the peak-count reference, so a batch where every QC
-  # failed is still caught.
   reference_sheet <- select_reference_samples(group_sheet, n_per_batch = 10)
   message(sprintf(
     "\n=== %s: %d QC files, %d reference samples ===", group_name, nrow(qc_sheet), nrow(reference_sheet)

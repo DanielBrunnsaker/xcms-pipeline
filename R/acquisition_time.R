@@ -1,9 +1,7 @@
-#' Read the acquisition start time (`startTimeStamp` of the <run> element)
-#' from an mzML file. It sits near the top, so only the first chunk is read.
+#' Acquisition start time (`startTimeStamp`) of an mzML file. It sits near
+#' the top, so only the first `n_bytes` are read.
 #'
-#' @param filepath Path to an .mzML file.
-#' @param n_bytes Bytes to read from the start of the file.
-#' @return A POSIXct, or NA if not found.
+#' @return POSIXct, or NA if not found.
 get_mzml_acquisition_time <- function(filepath, n_bytes = 20000) {
   tryCatch({
     con <- file(filepath, open = "rb")

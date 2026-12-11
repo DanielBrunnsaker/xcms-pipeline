@@ -1,19 +1,10 @@
-# Alignment and grouping check per method, from step 3's saved output
-# (output/<column>_<polarity>/peaks/xdata.rds). Reads only; reruns nothing.
+# Step 4: alignment and grouping check per method, from step 3's saved
+# output. Reads only. On the QC files: does alignment bring each compound to
+# the same retention time (with a verdict), and do the tuned `bw` and
+# `binSize` merge compounds or split them into two features?
 #
-# - Alignment: on the QC files (ltQC, else sQC), does the alignment (obiwarp
-#   or peakGroups, per method) bring the same compound to the same retention
-#   time across the study? Ends with a verdict on whether it needs work.
-# - Grouping: do the tuned peak-density `bw` and `binSize` fit: features
-#   holding two peaks from one file, and compounds split into two features.
-#
-# Usage:
-#   Rscript scripts/check_alignment.R <folder>
-#
-# Writes metadata/alignment_check.txt (report), plus
-# metadata/alignment_check_files.csv (per QC file),
-# metadata/alignment_check_batches.csv and
-# metadata/alignment_check_split_pairs.csv.
+# Usage: Rscript scripts/check_alignment.R <folder>
+# Writes metadata/alignment_check.txt and alignment_check_{files,batches,split_pairs}.csv.
 
 suppressPackageStartupMessages(library(xcms))
 source("R/sample_sheet.R")
