@@ -261,8 +261,8 @@ summarise_alignment_by_batch <- function(files, n_anchors, tol) {
   out
 }
 
-#' The alignment verdict: does obiwarp, with its default settings, bring
-#' compounds within `tol` of each other across the QC files?
+#' The alignment verdict: does the alignment bring compounds within `tol`
+#' of each other across the QC files?
 #'
 #' @param spread `anchor_rt_spread()`.
 #' @param files `file_rt_deviation()` with `worse`.
@@ -271,11 +271,13 @@ summarise_alignment_by_batch <- function(files, n_anchors, tol) {
 #' @param max_worse_anchor_share Share of anchors whose spread alignment may
 #'   grow by more than `tol` (local over-warping: a problem in one RT region
 #'   that the per-batch and per-file medians hide).
+#' @param method The alignment method, for the verdict's wording.
 #' @return Report lines; the last starts with "VERDICT:".
 alignment_verdict <- function(spread, files, batches, peak_width,
                               tol = ALIGN_TOL_PEAK_WIDTHS * peak_width,
                               max_worse_share = ALIGN_MAX_WORSE_SHARE,
-                              max_worse_anchor_share = ALIGN_MAX_WORSE_ANCHOR_SHARE) {
+                              max_worse_anchor_share = ALIGN_MAX_WORSE_ANCHOR_SHARE,
+                              method = "obiwarp") {
   raw <- stats::median(spread$raw_s, na.rm = TRUE)
   aligned <- stats::median(spread$aligned_s, na.rm = TRUE)
   offset <- batches$batch[grepl("still offset", batches$note)]
@@ -323,9 +325,9 @@ alignment_verdict <- function(spread, files, batches, peak_width,
     ))
   }
   verdict <- if (length(problems) == 0) {
-    "VERDICT: obiwarp's default settings are good enough; no tuning needed."
+    sprintf("VERDICT: the %s alignment is good enough; no tuning needed.", method)
   } else {
-    paste0("VERDICT: obiwarp needs attention -- ", paste(problems, collapse = "; "), ".")
+    paste0("VERDICT: the ", method, " alignment needs attention -- ", paste(problems, collapse = "; "), ".")
   }
   c(lines, verdict)
 }

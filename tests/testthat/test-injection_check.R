@@ -75,32 +75,6 @@ test_that("QCs are held to a stricter threshold than study samples", {
   expect_equal(format_thresholds(INJECTION_THRESHOLDS), "Sample 25%, sQC 35%, ltQC 35%")
 })
 
-test_that("injection_sensitivity counts failures per type, around its own threshold", {
-  sheet <- make_sheet(c(rep("Sample", 8), "sQC", "sQC"), "B1")
-  # Sample ratios 0.1 and 0.28: the second fails at 30%/35% but not at 25%.
-  # sQC ratio 0.3: fails from 35% up.
-  counts <- c(rep(1000, 6), 100, 280, 1000, 300)
-  result <- check_injections(sheet, counts)
-  sens <- injection_sensitivity(result)
-  expect_equal(sens$threshold[sens$sample_type == "Sample"], c(0.15, 0.20, 0.25, 0.30, 0.35))
-  expect_equal(sens$n_failed[sens$sample_type == "Sample"], c(1, 1, 1, 2, 2))
-  expect_equal(sens$threshold[sens$sample_type == "sQC"], c(0.21, 0.28, 0.35, 0.42, 0.49))
-  expect_equal(sens$n_failed[sens$sample_type == "sQC"], c(0, 0, 1, 1, 1))
-  subset_sens <- injection_sensitivity(result[7, ])
-  expect_equal(unique(subset_sens$sample_type), "Sample")
-  expect_equal(subset_sens$n_failed[3], 1)
-})
-
-test_that("report_injection_check warns when the count depends on the threshold", {
-  sheet <- make_sheet(rep("Sample", 8), "B1")
-  result <- check_injections(sheet, c(rep(1000, 6), 100, 280))
-  msgs <- testthat::capture_messages(report_injection_check(result[5:8, ], "RP_POS"))
-  expect_true(any(grepl("changes with the threshold", msgs)))
-  clean <- check_injections(sheet, c(rep(1000, 7), 50))
-  msgs <- testthat::capture_messages(report_injection_check(clean, "RP_POS"))
-  expect_false(any(grepl("changes with the threshold", msgs)))
-})
-
 test_that("batch_plates_without_qc lists batches whose QCs all failed", {
   sheet <- make_sheet(
     c(rep("Sample", 4), "sQC", "sQC", rep("Sample", 4), "sQC", "sQC"),

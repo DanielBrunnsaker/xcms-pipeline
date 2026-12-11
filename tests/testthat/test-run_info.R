@@ -7,11 +7,24 @@ test_that("pipeline_commit prefers the baked-in image commit", {
 
 test_that("write_run_info records settings, versions and sessionInfo", {
   path <- tempfile(fileext = ".txt")
-  write_run_info(path, c("/data", "global"), list(ipo_scope = "global", injection_check = "exclude"))
+  write_run_info(path, c("/data", "alignment=obiwarp"), list(alignment = "obiwarp", injection_check = "exclude"))
   text <- readLines(path)
   expect_true(any(grepl("^Pipeline commit: ", text)))
-  expect_true(any(grepl("Command-line arguments: /data global", text, fixed = TRUE)))
-  expect_true(any(grepl("ipo_scope = global", text, fixed = TRUE)))
+  expect_true(any(grepl("Command-line arguments: /data alignment=obiwarp", text, fixed = TRUE)))
+  expect_true(any(grepl("alignment = obiwarp", text, fixed = TRUE)))
   expect_true(any(grepl("^  xcms ", text)))
   expect_true(any(grepl("sessionInfo", text, fixed = TRUE)))
+})
+
+test_that("parse_named_args reads key=value over the defaults, by the default's type", {
+  defaults <- list(alignment = "peakgroups", ipo_subset_size = 8L, fresh = FALSE)
+  choices <- list(alignment = c("peakgroups", "obiwarp"))
+  expect_equal(parse_named_args(character(0), defaults, choices), defaults)
+  out <- parse_named_args(c("alignment=obiWarp", "ipo_subset_size=4", "fresh=true"), defaults, choices)
+  expect_equal(out, list(alignment = "obiwarp", ipo_subset_size = 4L, fresh = TRUE))
+  expect_error(parse_named_args("align=obiwarp", defaults, choices), "Unknown argument 'align=obiwarp'.*alignment=peakgroups")
+  expect_error(parse_named_args("global", defaults, choices), "Unknown argument 'global'")
+  expect_error(parse_named_args("alignment=loess", defaults, choices), "one of: peakgroups, obiwarp")
+  expect_error(parse_named_args("ipo_subset_size=many", defaults, choices), "Invalid value")
+  expect_error(parse_named_args("fresh=maybe", defaults, choices), "Invalid value")
 })

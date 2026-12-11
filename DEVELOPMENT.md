@@ -25,11 +25,41 @@ integration works, though — only a real pipeline run confirms that.
 
 ## Design decisions
 
+### Keep it slim: one-off diagnostics are deleted once answered (2026-12-10)
+
+A diagnostic script written to answer one question is deleted once it's
+answered; the answer goes in this file, and the code stays in git history.
+Removed this way (all last in commit 8c3c02e): `try_obiwarp.R`,
+`try_peakgroups.R` (alignment screens, below), `check_signal.R` (blank
+noise floor, used to set the intensity cutoffs), `check_scan_gaps.R`
+(obiwarp's scan-gap cut), `check_file_health.R`, and the label migrations
+`fix_sample_labels.R` and `relabel_feature_table.R`. Also removed then,
+as unused or duplicated: per-batch IPO tuning (`ipo_scope = batch`), the
+`retgroup_qc_type` and `center_sample` options, step 2's second QC check
+(obiwarp-aligned feature counts) and its HTML report, the injection
+threshold-sensitivity table, and `peaks/peak_table.csv` (the same peaks are
+in `xdata.rds`). `check_alignment.R` stays: it's run after every step 3.
+
+### Failed injections are flagged, not removed (2026-12-11)
+
+Step 3's `injection_check` defaults to `flag`: a failed injection stays in
+the feature table, marked `injection_status = failed` in `sample_qc.csv`,
+and is dropped downstream. It shapes nothing else: it's never a tuning QC
+or the obiwarp reference, peakGroups adjusts it from its neighbours instead
+of fitting it (and leaves it out of the 90% rule for alignment compounds),
+and it gets an NA group in correspondence, like blanks (its peaks still
+join features). So the other files come out as with `exclude`.
+
+- **Why:** the decision can be made downstream with the feature data in
+  hand, and changing it doesn't need a rerun.
+- **Cost:** its columns hold gap-filled background values, which would pull
+  drift correction down if not dropped first (README, "What to inspect").
+
 ### obiwarp settings are fixed, not tuned by IPO (2026-12-01)
 
-obiwarp runs with fixed settings: xcms's defaults, or per method in
-`R/instrument_params.R` (`alignment$obiwarp`). IPO only tunes peak-density
-grouping (`bw`, `binSize`), on QCs that are already aligned.
+obiwarp (`alignment=obiwarp`) runs with xcms's default settings. IPO only
+tunes peak-density grouping (`bw`, `binSize`), on QCs that are already
+aligned.
 
 - **Why:** IPO tunes obiwarp through xcms's legacy `retcor.obiwarp()`, which
   always cuts each file at its first scan-time gap (> 5x the median scan
@@ -44,27 +74,61 @@ grouping (`bw`, `binSize`), on QCs that are already aligned.
   including IPO's own worker processes (only possible via `.Rprofile`). A
   hidden patch of a package, fragile across xcms versions, and much slower
   tuning.
-- **C, as a screen (2026-12-10):** `scripts/try_obiwarp.R` re-aligns a
-  sample of ltQCs with xcms 4's `adjustRtime()` (the pipeline's own
-  per-file call) at the corners of IPO's own obiwarp ranges (`gapInit`
-  0-0.4, `gapExtend` 2.1-2.7, `binSize` 0.7-1, IPO's profStep) and against
-  two other reference files, scored on retention-time agreement of anchor
-  compounds across the QCs. A setting that passes goes into
-  `alignment$obiwarp` by hand; settings stay fixed per method, not tuned
-  per run.
-- **Triggered by:** OPTIMA RP NEG (2026-12-10). `check_alignment.R` found
-  obiwarp bending 150-210 s by about 3.5 s in roughly half the ltQCs
-  (spread there 1.5 s before alignment, 5.3 s after; 20 compounds split
-  into two features), while per-batch and per-file medians looked fine.
-  `try_obiwarp.R` found no setting in IPO's ranges that fixes it: bends
-  spread from -6 to +7 s and follow the batch (first batches one way, last
-  the other); `gapInit` 0.4 and another reference only reduce it. Raw RTs
-  already agreed within a peak width (1.2 s typical, 2.6 s for 90% of
-  compounds), so the options are peakGroups or no alignment for RP NEG,
-  screened by `try_peakgroups.R` before any pipeline change.
+- **Screened instead (2026-12-10, `try_obiwarp.R`, since removed):**
+  OPTIMA RP NEG ltQCs re-aligned with the pipeline's own per-file call at
+  the corners of IPO's obiwarp ranges (`gapInit` 0-0.4, `gapExtend`
+  2.1-2.7, `binSize` 0.7-1) and against two other reference files. The
+  trigger: `check_alignment.R` found obiwarp bending 150-210 s by about
+  3.5 s in roughly half the ltQCs (spread there 1.5 s before alignment,
+  5.3 s after; 20 compounds split into two features), while per-batch and
+  per-file medians looked fine. No setting fixed it: bends spread from -6
+  to +7 s and follow the batch; `gapInit` 0.4 and another reference only
+  reduce it. So peakGroups became the default (next entry).
 - **Revisit if** alignment looks poor on real data: a known compound or
   internal standard spreads in retention time across aligned QCs by more
   than about a peak width, or many files get `shift_flagged`.
+
+### RP is aligned with peakGroups, fitted per file (2026-12-10)
+
+peakGroups is the default alignment; obiwarp is a run option
+(`alignment=obiwarp`). peakGroups' settings are fixed
+(`PEAKGROUPS_SETTINGS`, `R/alignment.R`), not tuned; IPO still tunes
+grouping after alignment, as before.
+
+- **How** (`align_peakgroups()`, `R/alignment.R`): a first
+  peak-density grouping on the RTs before alignment, over the non-blank
+  files (`bw` 2x the median peak width, to bridge the drift; `binSize`
+  0.015 Da). Peak groups: peaks in at least 90% of those files, and at most
+  10% of them with an extra peak (two compounds merged by the wide `bw` get
+  excluded this way). Every non-blank file with peaks in at least half the
+  groups gets its own loess fit (span 0.3); blanks and the rest are
+  adjusted from the fitted files before and after them in injection order
+  (xcms's subsetAdjust "average", handed the files in injection order).
+- **Why:** a screen (`try_peakgroups.R`, since removed) on the saved
+  peaks, scored on compounds not fitted on, over all ltQCs. RP NEG: fitted per file 0.54-0.57 s typical spread, 1.59-1.82 s
+  for 90% of compounds, vs obiwarp 0.70 / 3.77 s, and no RT region made
+  worse (obiwarp bends 150-210 s, previous entry). RP POS: 0.53-0.58 /
+  1.21-1.32 s vs obiwarp 0.77 / 1.43 s. Fitted on the sQCs only, it barely
+  beats no alignment (RP NEG 1.28 / 2.19 s vs 1.36 / 2.63 s): RT differences
+  are per injection, so every file needs its own fit.
+- **xcms's `extraPeaks`** is a count over all files (default 1). In
+  thousands of files, a compound picked twice in two files would be
+  excluded, so it's set as a share of the files (`extra_peaks_share`).
+- **Rejected:** IPO's "loess" mode, which tunes peakGroups with grouping.
+  It tunes on the ~150 tuning QCs, but its settings are counts of files
+  (missing, extra peaks), and its first grouping uses the narrow tuned
+  `bw`, which would miss files several seconds off before alignment.
+- **Not yet verified:** whether the first grouping catches the RP POS B27
+  files that were 4-6 s off before alignment. `check_alignment.R` on the
+  rerun shows it (a still-offset batch).
+- **HILIC:** the screen was inconclusive (32 anchors; none of the fit
+  compounds in 90% of the files), most likely because 7 batches have m/z
+  off (lockmass). Until that is fixed and HILIC is judged (step 3 with each
+  alignment, then `check_alignment.R`), HILIC runs with `alignment=obiwarp`;
+  the goal is one method for all.
+- **Revisit if** `check_alignment.R` fails on a peakGroups run, many
+  non-blank files are `adjusted` in `alignment_log.csv`, or xcms warns of
+  overcorrection.
 
 ### IPO's grouping search starts from the data's peak width (2026-12-10)
 
@@ -95,9 +159,6 @@ batch, so they differ between batches.
 
 - **Grouping tuning** (`bw`, `binSize`) uses ltQC first, sQC only as a
   fallback: IPO's grouping score assumes every file is the same sample.
-- **Signal check** compares ltQC signal between batches, for the same reason,
-  but judges the intensity cutoffs against sQCs too: they're pools of the
-  study samples, while ltQCs can run more concentrated.
 - **Unchanged, sQC first:** the IPO2 centWave subset (its score is per file,
   so the material doesn't need to match between files, and a batch pool is
   closest to the study samples), and the alignment reference (obiwarp aligns
@@ -109,7 +170,8 @@ batch, so they differ between batches.
 
 IPO2 tunes `min_peakwidth`, `max_peakwidth`, `ppm` and `mzdiff`. `noise`,
 `prefilter` and `snthresh` are fixed per method in `R/instrument_params.R`,
-set from the noise floor that `scripts/check_signal.R` reports.
+set from the blanks' noise floor (measured with `check_signal.R`, since
+removed).
 
 - **Why:** IPO's score (`IPO2:::calcPPS()`) rewards peaks with a 13C isotope
   and penalises peaks that should have one but don't. "Should" is judged

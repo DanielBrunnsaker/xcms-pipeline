@@ -1,15 +1,7 @@
-# Peak-density grouping parameter search (bw, binSize) on obiwarp-aligned QC
-# files, using the legacy Bioconductor `IPO` package (IPO2 only covers
-# centWave).
+# Peak-density grouping parameter search (bw, binSize) on aligned QC files,
+# using the legacy Bioconductor `IPO` package (IPO2 only covers centWave).
+# Alignment itself isn't tuned (DEVELOPMENT.md, "Design decisions").
 #
-# - obiwarp itself isn't tuned. IPO can only tune it through xcms's legacy
-#   obiwarp, which always cuts files at their first scan-time gap (> 5x the
-#   median scan interval; no setting turns this off). MRT files have a
-#   lockmass gap every 30 s, the first right after scan 1, so every IPO trial
-#   aligned only each file's first 0.1 s and the tuning had no effect.
-#   obiwarp runs with fixed settings instead (R/instrument_params.R, else
-#   xcms's defaults). Design choice and alternatives: DEVELOPMENT.md,
-#   "Design decisions"; revisit if alignment turns out poor on real data.
 # - Runs on QC files only: IPO scores "one peak per injection of the same
 #   sample", which only measures grouping quality on repeated injections of
 #   one sample. A group with too few usable QCs gets the method's fixed
@@ -96,9 +88,9 @@ report_qc_batch_coverage <- function(group_sheet) {
   }
 }
 
-#' Pick the QC files for the grouping search: the first QC type with at
-#' least `min_qc` non-flagged files, in the order `qc_type` (if forced), ltQC,
-#' sQC, then up to `n_per_batch` per batch spread across injection order.
+#' Pick the QC files for the grouping search: ltQC if it has at least
+#' `min_qc` non-flagged files, else sQC, then up to `n_per_batch` per batch
+#' spread across injection order.
 #' Batches without that type simply aren't represented. Every search
 #' evaluation regroups all files passed in, so subsampling keeps a large
 #' study's cost down while still covering every batch.
@@ -107,13 +99,11 @@ report_qc_batch_coverage <- function(group_sheet) {
 #' @param batches Batch per file (NULL = one batch).
 #' @param injection_order Per file (NULL = input order).
 #' @param qc_flagged Per file; NULL/NA = not flagged.
-#' @param qc_type Prefer "sQC" or "ltQC" (case-insensitive); NULL = automatic.
 #' @param min_qc Minimum non-flagged files for a type to be usable.
 #' @param n_per_batch Max files kept per batch.
-#' @return list(idx, type, forced), forced = TRUE if `qc_type` was used;
-#'   NULL if neither QC type has `min_qc` files.
+#' @return list(idx, type); NULL if neither QC type has `min_qc` files.
 select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order = NULL,
-                                    qc_flagged = NULL, qc_type = NULL, min_qc = 2, n_per_batch = 5) {
+                                    qc_flagged = NULL, min_qc = 2, n_per_batch = 5) {
   if (is.null(batches)) {
     batches <- rep("__all__", length(sample_types))
   }
@@ -130,20 +120,10 @@ select_retgroup_qc_idx <- function(sample_types, batches = NULL, injection_order
     sort(picked)
   }
 
-  forced_type <- NULL
-  if (!is.null(qc_type)) {
-    canonical <- c(sqc = "sQC", ltqc = "ltQC")
-    key <- tolower(qc_type)
-    if (!key %in% names(canonical)) {
-      stop(sprintf('qc_type must be "sQC" or "ltQC" (got "%s").', qc_type), call. = FALSE)
-    }
-    forced_type <- canonical[[key]]
-  }
-
-  for (type in unique(c(forced_type, "ltQC", "sQC"))) {
+  for (type in c("ltQC", "sQC")) {
     idx <- which(sample_types == type & !qc_flagged)
     if (length(idx) >= min_qc) {
-      return(list(idx = spread_per_batch(idx), type = type, forced = identical(type, forced_type)))
+      return(list(idx = spread_per_batch(idx), type = type))
     }
   }
   NULL
@@ -197,15 +177,14 @@ patch_ipo_retgroup_check <- function() {
 #' @param sample_types `sample_type` per file in `xdata`.
 #' @param batches,injection_order Per file; passed to `select_retgroup_qc_idx()`.
 #' @param qc_flagged Per file; flagged QCs are left out of the search.
-#' @param qc_type Force "sQC" or "ltQC"; NULL = automatic.
 #' @param n_slaves Workers for IPO's own parallel::makeCluster().
 #' @param min_qc,n_per_batch See `select_retgroup_qc_idx()`.
 #' @param fresh If TRUE, discard any cached result first.
-#' @param fallback The instrument config's `alignment$density`
+#' @param fallback The instrument config's `density`
 #'   (R/instrument_params.R), used when there are too few QCs; NULL = none.
 #' @return list(bw, binSize) for xcms::PeakDensityParam().
 run_density_optimization <- function(xdata, out_dir, sample_types, batches = NULL, injection_order = NULL,
-                                     qc_flagged = NULL, qc_type = NULL,
+                                     qc_flagged = NULL,
                                      n_slaves = default_worker_count(),
                                      min_qc = 2, n_per_batch = 5, fresh = FALSE, fallback = NULL) {
   params_path <- file.path(out_dir, "density_params.rds")
@@ -220,17 +199,17 @@ run_density_optimization <- function(xdata, out_dir, sample_types, batches = NUL
   }
 
   qc_selection <- select_retgroup_qc_idx(
-    sample_types, batches, injection_order, qc_flagged, qc_type, min_qc, n_per_batch
+    sample_types, batches, injection_order, qc_flagged, min_qc, n_per_batch
   )
   if (is.null(qc_selection)) {
     if (is.null(fallback)) {
       stop(sprintf(paste(
         "Fewer than %d usable sQC and ltQC files to tune grouping parameters on, and no fixed",
-        "`alignment$density` values for this instrument/column/polarity in R/instrument_params.R."
+        "`density` values for this instrument/column/polarity in R/instrument_params.R."
       ), min_qc), call. = FALSE)
     }
     message(sprintf(
-      "WARNING: fewer than %d usable sQC and ltQC files in this group -- not tuning; using the fixed `alignment$density` values from R/instrument_params.R.",
+      "WARNING: fewer than %d usable sQC and ltQC files in this group -- not tuning; using the fixed `density` values from R/instrument_params.R.",
       min_qc
     ))
     density <- fallback[c("bw", "binSize")]
@@ -267,15 +246,7 @@ run_density_optimization <- function(xdata, out_dir, sample_types, batches = NUL
   }
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-  if (qc_selection$forced) {
-    message(sprintf("qc_type forced to %s for grouping optimization.", qc_selection$type))
-  } else if (!is.null(qc_type)) {
-    message(sprintf(
-      "WARNING: qc_type forced to %s, but fewer than %d non-flagged %s files -- using %s instead.",
-      qc_type, min_qc, qc_type, qc_selection$type
-    ))
-  }
-  if (qc_selection$type == "sQC" && is.null(qc_type)) {
+  if (qc_selection$type == "sQC") {
     message(sprintf(
       "WARNING: fewer than %d non-flagged ltQC files; tuning grouping on sQC instead. sQCs are pooled per batch, so they differ between batches and the tuning is less reliable.",
       min_qc

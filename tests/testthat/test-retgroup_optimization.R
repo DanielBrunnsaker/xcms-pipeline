@@ -57,7 +57,6 @@ test_that("select_retgroup_qc_idx picks ltQC automatically when there are enough
   types <- c("sQC", "sQC", "ltQC", "ltQC")
   result <- select_retgroup_qc_idx(types, min_qc = 2)
   expect_equal(result$type, "ltQC")
-  expect_false(result$forced)
   expect_equal(result$idx, c(3, 4))
 })
 
@@ -65,7 +64,6 @@ test_that("select_retgroup_qc_idx falls back to sQC automatically when ltQC is i
   types <- c("sQC", "sQC", "ltQC")
   result <- select_retgroup_qc_idx(types, min_qc = 2)
   expect_equal(result$type, "sQC")
-  expect_false(result$forced)
   expect_equal(result$idx, c(1, 2))
 })
 
@@ -81,33 +79,6 @@ test_that("select_retgroup_qc_idx excludes qc_flagged rows before counting", {
   # Only 1 non-flagged ltQC left (below min_qc) -> falls back to sQC.
   expect_equal(result$type, "sQC")
   expect_equal(result$idx, c(1, 2))
-})
-
-test_that("select_retgroup_qc_idx honors a forced qc_type even when the automatic pick would differ", {
-  types <- c("sQC", "sQC", "sQC", "ltQC", "ltQC")
-  result <- select_retgroup_qc_idx(types, qc_type = "sQC", min_qc = 2)
-  expect_equal(result$type, "sQC")
-  expect_true(result$forced)
-  expect_equal(result$idx, c(1, 2, 3))
-})
-
-test_that("select_retgroup_qc_idx forced qc_type is case-insensitive", {
-  types <- c("sQC", "sQC", "ltQC", "ltQC")
-  result <- select_retgroup_qc_idx(types, qc_type = "SQC", min_qc = 2)
-  expect_equal(result$type, "sQC")
-  expect_true(result$forced)
-})
-
-test_that("select_retgroup_qc_idx falls back to the automatic pick if the forced qc_type is short", {
-  types <- c("sQC", "ltQC", "ltQC", "ltQC")
-  result <- select_retgroup_qc_idx(types, qc_type = "sQC", min_qc = 2)
-  expect_equal(result$type, "ltQC")
-  expect_false(result$forced)
-})
-
-test_that("select_retgroup_qc_idx errors on an unrecognized forced qc_type", {
-  types <- c("sQC", "sQC")
-  expect_error(select_retgroup_qc_idx(types, qc_type = "blank", min_qc = 2), 'must be "sQC" or "ltQC"')
 })
 
 test_that("select_retgroup_qc_idx caps at n_per_batch, spread across injection_order", {

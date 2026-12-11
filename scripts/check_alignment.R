@@ -1,9 +1,9 @@
 # Alignment and grouping check per method, from step 3's saved output
 # (output/<column>_<polarity>/peaks/xdata.rds). Reads only; reruns nothing.
 #
-# - Alignment: on the QC files (ltQC, else sQC), does obiwarp bring the
-#   same compound to the same retention time across the study? Ends with a
-#   verdict on whether obiwarp's default settings need tuning.
+# - Alignment: on the QC files (ltQC, else sQC), does the alignment (obiwarp
+#   or peakGroups, per method) bring the same compound to the same retention
+#   time across the study? Ends with a verdict on whether it needs work.
 # - Grouping: do the tuned peak-density `bw` and `binSize` fit: features
 #   holding two peaks from one file, and compounds split into two features.
 #
@@ -117,13 +117,17 @@ for (group_name in groups) {
 
   # --- Alignment --------------------------------------------------------
   message("Checking alignment on anchor compounds...")
+  log_path <- file.path(group_dir, "alignment_log.csv")
+  align_log <- if (file.exists(log_path)) utils::read.csv(log_path, stringsAsFactors = FALSE) else NULL
+  # Logs from before peakGroups was added have no method column: obiwarp.
+  align_method <- if (is.null(align_log$method)) "obiwarp" else align_log$method[1]
   qc_peaks <- data.frame(
     file = qc_pos[in_qc], mz = cp[in_qc, "mz"], rt = cp[in_qc, "rt"], into = cp[in_qc, "into"]
   )
   anchor_set <- qc_anchor_rts(fd, detected_files, qc_peaks, qc_idx, rt_adjusted_list, rt_raw_list)
   anchors <- anchor_set$anchors
   lines <- c(
-    lines, "", "-- Alignment (obiwarp, fixed settings) --",
+    lines, "", sprintf("-- Alignment (%s, fixed settings) --", align_method),
     sprintf(
       "Anchor compounds: %d (features detected in >= %.0f%% of the %s files, no other common feature within %g ppm and %g s; %d more dropped as ambiguous: 2+ peaks in the window in > %.0f%% of files).",
       length(anchors), 100 * ANCHOR_MIN_DETECT, qc_type, ANCHOR_PPM, 2 * ANCHOR_RT_WINDOW_S,
@@ -146,9 +150,7 @@ for (group_name in groups) {
     # Judged only where at least half the anchors were found.
     judged <- qc_files$anchors_found >= 0.5 * length(anchors)
     qc_files$worse <- judged & qc_files$aligned_dev_s > qc_files$raw_dev_s + tol
-    log_path <- file.path(group_dir, "alignment_log.csv")
-    if (file.exists(log_path)) {
-      align_log <- utils::read.csv(log_path, stringsAsFactors = FALSE)
+    if (!is.null(align_log)) {
       qc_files$max_shift_s <- align_log$max_shift_s[match(file_names[qc_idx], align_log$file)]
     }
     batches <- summarise_alignment_by_batch(qc_files, length(anchors), tol)
@@ -181,7 +183,7 @@ for (group_name in groups) {
         RT_REGION_S, tol
       ),
       as_table(regions),
-      "", alignment_verdict(spread, qc_files, batches, peak_width)
+      "", alignment_verdict(spread, qc_files, batches, peak_width, method = align_method)
     )
     all_files[[group_name]] <- cbind(group = group_name, qc_files)
     all_batches[[group_name]] <- cbind(group = group_name, batches)
@@ -279,7 +281,7 @@ lines <- c(
   "- RT spread: width of the central 90% of one compound's RTs over the QC files. Before alignment",
   "  it's the drift; after, it's what grouping has to bridge. Aim: under a peak width.",
   "- raw_offset_s, aligned_offset_s: a batch's typical shift from the study median, before and after",
-  "  alignment. 'still offset' (over half a peak width after): obiwarp under-corrects that batch.",
+  "  alignment. 'still offset' (over half a peak width after): alignment under-corrects that batch.",
   "- files_worse / worse: QC files alignment moved over half a peak width further from the rest:",
   "  over-warping. max_shift_s is from alignment_log.csv.",
   "  Anchors with 2+ peaks in the window in many files are dropped: two compounds there, or two the",
@@ -290,7 +292,8 @@ lines <- c(
   "  more than 30 s off; low in both, the compounds aren't there (low signal, or different material).",
   "- VERDICT: tuning is needed if, after alignment, compounds still spread over more than a peak",
   "  width, the spread grew, any batch is still offset, alignment spread more than 5% of compounds",
-  "  further, or more than 2% of QC files got worse. Then: scripts/try_obiwarp.R.",
+  "  further, or more than 2% of QC files got worse. Then rerun step 3 with the other alignment",
+  "  (alignment=obiwarp or peakgroups) and compare.",
   "- bw: the RT bandwidth of peak-density grouping. One compound's peaks spread over more than about",
   "  2 x bw can split into two features; two compounds at the same m/z closer than that merge.",
   "  binSize (+ ppm): the m/z bin width.",
@@ -300,11 +303,11 @@ lines <- c(
   "- Split compounds: same m/z and nearby RT, but detected in different QC files. If batches_a and",
   "  batches_b are different batch ranges, drift divided the compound: alignment under-corrects or",
   "  bw is too narrow for what alignment leaves.",
-  "- By RT region: worse_pct well above 0 in a region means obiwarp warps that part of the run",
-  "  wrongly in some files, which per-batch and per-file medians hide (scripts/try_obiwarp.R).",
+  "- By RT region: worse_pct well above 0 in a region means alignment warps that part of the run",
+  "  wrongly in some files, which per-batch and per-file medians hide.",
   "- Split pairs: rt_gap_raw_s vs rt_gap_aligned_s. 'before alignment': the halves were apart in raw",
   "  RT too (a real shift alignment can't remove, e.g. a compound-specific change; a larger bw",
-  "  rejoins them). 'alignment': together before alignment, apart after (obiwarp mis-warped them).",
+  "  rejoins them). 'alignment': together before alignment, apart after (alignment mis-warped them).",
   "- Other bw values: the same QC peaks regrouped at each bw. split_pairs falls as bw grows,",
   "  merged_rt_apart_cells_pct rises (two compounds within about 2 x bw at the same m/z merging).",
   "  The bw in use is marked '<-'. These counts come from the QCs alone, so they're comparable",

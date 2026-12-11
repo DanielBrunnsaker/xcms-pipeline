@@ -8,14 +8,10 @@
 #   QC check.
 # - bounds: c(lower, upper) for each searched parameter (min_peakwidth,
 #   max_peakwidth, mzdiff, ppm).
-# - alignment (optional):
-#     obiwarp = list(binSize, response, gapInit, gapExtend), any subset:
-#       fixed obiwarp settings; obiwarp is never tuned (see
-#       R/retgroup_optimization.R). Unset ones use xcms's defaults.
-#     density = list(bw, binSize): peak-density values for a group with too
-#       few usable QCs to tune them. Copy them from a good QC-tuned run's
-#       density_params.rds of the same method (README, "What to modify").
-#       Unset: such a group stops instead.
+# - density (optional): list(bw, binSize), peak-density values for a group
+#   with too few usable QCs to tune them. Copy them from a good QC-tuned
+#   run's density_params.rds of the same method (README, "What to modify").
+#   Unset: such a group stops instead.
 
 INSTRUMENT_PARAMS <- list(
   MRT = list(
@@ -23,7 +19,7 @@ INSTRUMENT_PARAMS <- list(
       # Rounded mean of 3 IPO2 runs on MRT/RP/POS (batches B5W17, B6W18,
       # B7W19). max_peakwidth varied a lot (15.8-36.4); revisit with more
       # batches. NEG reuses the POS peak-shape values.
-      # Intensity cutoffs (scripts/check_signal.R, OPTIMA study, 2026-12-10):
+      # Intensity cutoffs (blank noise floor, OPTIMA study, 2026-12-10):
       # POS `noise` and `prefilter` sit inside the blanks' background (40%
       # of blank centroids below `noise`, 36% above the prefilter
       # intensity); kept. NEG's background is about half of POS's, so its
@@ -37,7 +33,7 @@ INSTRUMENT_PARAMS <- list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
         ),
-        alignment = NULL # TODO: density from a QC-tuned MRT/RP/POS run
+        density = NULL # TODO: from a QC-tuned MRT/RP/POS run
       ),
       NEG = list(
         starting_values = list(
@@ -48,11 +44,11 @@ INSTRUMENT_PARAMS <- list(
           min_peakwidth = c(0.5, 5), max_peakwidth = c(10, 45),
           mzdiff = c(-0.001, 0.01), ppm = c(1, 25)
         ),
-        alignment = NULL # TODO: density from a QC-tuned MRT/RP/NEG run
+        density = NULL # TODO: from a QC-tuned MRT/RP/NEG run
       )
     ),
     HILIC = list(
-      # Intensity cutoffs (scripts/check_signal.R, OPTIMA HILIC POS,
+      # Intensity cutoffs (blank noise floor, OPTIMA HILIC POS,
       # 2026-12-10): below the blanks' background (19% of blank centroids
       # below `noise`, 72% above the prefilter intensity), more permissive
       # than RP; kept, erring low. All methods: `noise` below the median
@@ -75,7 +71,7 @@ INSTRUMENT_PARAMS <- list(
         # the lower bound sits just below the -0.001 start.
         mzdiff = c(-0.0015, 0.01), ppm = c(5, 25)
       ),
-      alignment = NULL # TODO: density from a QC-tuned MRT/HILIC run
+      density = NULL # TODO: from a QC-tuned MRT/HILIC run
     )
   ),
   SynaptXS = list(
@@ -155,24 +151,6 @@ get_instrument_params <- function(instrument, column, polarity) {
   NULL
 }
 
-#' Flatten a CentWaveParam into a one-row data.frame, for readable summaries
-#' (e.g. batch_centwave_params.csv).
-#'
-#' @param centwave_param An xcms::CentWaveParam.
-centwave_param_to_row <- function(centwave_param) {
-  data.frame(
-    ppm = centwave_param@ppm,
-    min_peakwidth = centwave_param@peakwidth[1],
-    max_peakwidth = centwave_param@peakwidth[2],
-    snthresh = centwave_param@snthresh,
-    prefilter_k = centwave_param@prefilter[1],
-    prefilter_int = centwave_param@prefilter[2],
-    mzdiff = centwave_param@mzdiff,
-    noise = centwave_param@noise,
-    stringsAsFactors = FALSE
-  )
-}
-
 #' Build a CentWaveParam from a config's `starting_values`; other fields keep
 #' xcms defaults.
 #'
@@ -187,15 +165,6 @@ build_centwave_param <- function(starting_values) {
     mzdiff = sv$mzdiff,
     noise = sv$noise
   )
-}
-
-#' obiwarp settings from an `alignment` entry (see file header); xcms's
-#' defaults for any not given.
-#'
-#' @param alignment The config's `alignment` entry, or NULL.
-#' @return xcms::ObiwarpParam.
-build_obiwarp_param <- function(alignment) {
-  do.call(xcms::ObiwarpParam, as.list(alignment$obiwarp))
 }
 
 #' Convert a config entry into the inputs `IPO2::optimXCMS()` expects. The

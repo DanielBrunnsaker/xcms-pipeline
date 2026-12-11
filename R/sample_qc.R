@@ -49,6 +49,10 @@ build_sample_qc <- function(injection, alignment_log = NULL, feature_table = NUL
     excluded <- qc$alignment_status %in% "excluded"
     qc$notes <- append_note(qc$notes, excluded, paste("alignment failed:", alignment_log$reason[m][excluded]))
     qc$notes <- append_note(qc$notes, qc$shift_flagged %in% TRUE, "large retention-time shift, check alignment")
+    # peakGroups: a file with too few peak groups to fit on its own (blanks
+    # and failed injections are adjusted anyway).
+    few_groups <- qc$alignment_status %in% "adjusted" & qc$sample_type != "Blank" & qc$injection_status != "failed"
+    qc$notes <- append_note(qc$notes, few_groups, "few alignment compounds: adjusted from the files around it")
   }
 
   if (!is.null(feature_table)) {

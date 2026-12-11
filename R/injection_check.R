@@ -13,8 +13,7 @@
 #   The typical QC failure is an empty vial (not refilled between plates):
 #   10-27% there, near blank level. The lowest real QCs, in a batch losing
 #   signal, were at 42%, and drift correction needs those; 35% sits between.
-#   Study samples vary for real, and losing one can't be undone, so only
-#   outright failures are removed.
+#   Study samples vary for real, so only outright failures are flagged.
 # - ltQC (a different plasma) is checked but doesn't set the reference.
 #   Since the samples set it, a batch where every QC failed is still caught.
 # - Blanks aren't checked: early cleanup blanks carry atypical signal.
@@ -22,17 +21,25 @@
 #   unless >75% of the batch failed.
 # - A fixed fraction rather than a z/MAD cut-off removes nothing when every
 #   file is healthy.
-# - injection_sensitivity() shows, per sample type, how many files fail at
-#   0.6-1.4x its threshold; if that count moves, the failures aren't a
-#   separate group.
+#
+# Used twice: on the QCs before step 3 (check_qc_quality(), so IPO never
+# tunes on a failed QC), and on every file in step 3 after peak picking.
 #
 # Paper wording: "Within each analytical batch, a reference peak count was
 # defined as the 75th percentile of the peak counts of the study samples and
 # sQCs. Study samples with fewer than 25%, and QC injections (sQC and ltQC)
-# with fewer than 35%, of this reference were considered failed injections
-# and excluded prior to alignment."
+# with fewer than 35%, of this reference were considered failed injections.
+# They were carried through preprocessing without contributing to parameter
+# tuning, alignment or feature definition, and excluded from downstream
+# analysis."
+#
+# Kept by default (step 3's injection_check = flag): such a file is never a
+# tuning QC or the obiwarp reference, is adjusted (not fitted) by peakGroups,
+# and can't make a feature qualify (its peaks still join features, like a
+# blank's), so the other files come out as with `exclude`; it gets its own
+# (gap-filled) feature values.
 
-# Tunable settings. Changing them changes which files are excluded; they are
+# Tunable settings. Changing them changes which files are flagged; they are
 # recorded in each run's run_info file.
 # Fail below this fraction of the batch reference, per sample type. Only
 # these types are checked.
@@ -40,7 +47,6 @@ INJECTION_THRESHOLDS <- c(Sample = 0.25, sQC = 0.35, ltQC = 0.35)
 INJECTION_REFERENCE_QUANTILE <- 0.75 # batch reference = this quantile of Sample + sQC
 INJECTION_MIN_REFERENCE <- 3 # Sample + sQC files a batch needs for a reference
 INJECTION_REFERENCE_TYPES <- c("Sample", "sQC")
-INJECTION_SENSITIVITY_FACTORS <- c(0.6, 0.8, 1, 1.2, 1.4) # x each type's threshold
 
 #' "Sample 25%, sQC 35%, ltQC 35%", for logs and run_info.
 #' @param thresholds Named thresholds (fractions).
@@ -114,29 +120,6 @@ check_injections <- function(sheet, peak_count, thresholds = INJECTION_THRESHOLD
   result
 }
 
-#' Per sample type, how many of the given rows would fail at
-#' INJECTION_SENSITIVITY_FACTORS x that type's threshold.
-#'
-#' @param result `check_injections()` result, or a row subset of it.
-#' @return data.frame(sample_type, threshold, n_failed).
-injection_sensitivity <- function(result) {
-  evaluated <- result$status %in% c("passed", "failed")
-  rows <- lapply(unique(result$sample_type[evaluated]), function(type) {
-    idx <- evaluated & result$sample_type == type
-    thresholds <- result$threshold[idx][1] * INJECTION_SENSITIVITY_FACTORS
-    data.frame(
-      sample_type = type,
-      threshold = thresholds,
-      n_failed = vapply(thresholds, function(t) sum(result$ratio[idx] < t), integer(1)),
-      stringsAsFactors = FALSE
-    )
-  })
-  if (length(rows) == 0) {
-    return(data.frame(sample_type = character(0), threshold = numeric(0), n_failed = integer(0)))
-  }
-  do.call(rbind, rows)
-}
-
 #' Plates (`batch_plate`; batches if the sheet has none) where every
 #' checked file of a QC type failed, leaving no QC of that type for
 #' downstream plate-level correction.
@@ -160,8 +143,8 @@ batch_plates_without_qc <- function(result) {
   do.call(rbind, rows)
 }
 
-#' Log a `check_injections()` result: failures, unevaluated files, the
-#' sensitivity table, and batches left without QC.
+#' Log a `check_injections()` result: failures, unevaluated files, and
+#' batches left without QC.
 #'
 #' @param result `check_injections()` result.
 #' @param label Name for the log (e.g. the group).
@@ -195,21 +178,6 @@ report_injection_check <- function(result, label) {
     ))
   }
 
-  sens <- injection_sensitivity(result)
-  for (type in unique(sens$sample_type)) {
-    type_sens <- sens[sens$sample_type == type, ]
-    message(sprintf("  Threshold sensitivity, %s (files that would fail): ", type), paste(
-      sprintf("%.0f%%: %d", 100 * type_sens$threshold, type_sens$n_failed), collapse = ", "
-    ))
-    if (length(unique(type_sens$n_failed)) > 1) {
-      message(sprintf(paste0(
-        "  WARNING: the number of failed %s files changes with the threshold -- failed injections don't ",
-        "form a clearly separate group here. Check the `ratio` column of injection_check.csv before ",
-        "trusting the exclusion."
-      ), type))
-    }
-  }
-
   no_qc <- batch_plates_without_qc(result)
   if (nrow(no_qc) > 0) {
     message(
@@ -239,12 +207,11 @@ peak_counts_per_file <- function(xdata) {
   tabulate(xcms::chromPeaks(xdata)[, "sample"], nbins = length(xcms::fileNames(xdata)))
 }
 
-#' Write injection_check.csv and injection_check_sensitivity.csv to `out_dir`.
+#' Write injection_check.csv to `out_dir`.
 write_injection_check <- function(result, out_dir) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   path <- file.path(out_dir, "injection_check.csv")
   write.csv(result, path, row.names = FALSE)
-  write.csv(injection_sensitivity(result), file.path(out_dir, "injection_check_sensitivity.csv"), row.names = FALSE)
   message(sprintf("  Per-file injection check written to: %s", path))
 }
 
@@ -260,4 +227,40 @@ select_reference_samples <- function(sheet, n_per_batch = 10) {
     idx[spread_indices(length(idx), n_per_batch)]
   })
   samples[sort(unlist(picked, use.names = FALSE)), , drop = FALSE]
+}
+
+#' Flag failed QC injections in one group before step 3: peaks picked with
+#' the method's starting centWave values (R/instrument_params.R), then the
+#' failed-injection rule, with study samples (`reference_sheet`) in the
+#' reference so a batch where every QC failed is still caught.
+#'
+#' @param qc_sheet Sample sheet rows for the QCs to check.
+#' @param reference_sheet Study samples used only as reference; NULL = none.
+#' @return data.frame, one row per QC: filepath, sample_label, batch,
+#'   sample_type, peak_count, peak_ratio, flagged, reason. Attribute
+#'   `injection_check`: check_injections()'s result, reference rows included.
+check_qc_quality <- function(qc_sheet, reference_sheet = NULL) {
+  check_sheet <- if (is.null(reference_sheet)) qc_sheet else rbind(qc_sheet, reference_sheet)
+  config <- get_instrument_params(group_instrument(qc_sheet), qc_sheet$column[1], qc_sheet$polarity[1])
+  param <- if (is.null(config)) xcms::CentWaveParam() else build_centwave_param(config$starting_values)
+  xdata <- pick_peaks(check_sheet$filepath, param, get_spectrum_modes(check_sheet))
+
+  injection <- check_injections(check_sheet, peak_counts_per_file(xdata))
+  qc <- injection[seq_len(nrow(qc_sheet)), , drop = FALSE]
+  # Zero peaks always fails, even without a reference.
+  no_peaks <- qc$peak_count == 0
+  flagged <- qc$status == "failed" | no_peaks
+  result <- data.frame(
+    filepath = qc_sheet$filepath,
+    sample_label = qc_sheet$sample_label,
+    batch = qc_sheet$batch,
+    sample_type = qc_sheet$sample_type,
+    peak_count = qc$peak_count,
+    peak_ratio = qc$ratio,
+    flagged = flagged,
+    reason = ifelse(no_peaks, "no peaks detected (failed injection)", ifelse(flagged, qc$reason, NA_character_)),
+    stringsAsFactors = FALSE
+  )
+  attr(result, "injection_check") <- injection
+  result
 }

@@ -48,3 +48,36 @@ write_run_info <- function(path, args, settings) {
   writeLines(lines, path)
   invisible(path)
 }
+
+#' Read `key=value` command-line arguments over `defaults`. A default's type
+#' (integer, logical, character) sets how its value is read; `choices` lists
+#' the allowed values of a character setting. Anything else stops the run.
+#'
+#' @param args Character vector, e.g. c("alignment=obiwarp", "fresh=true").
+#' @param defaults Named list of default values.
+#' @param choices Named list of allowed values, per character setting.
+#' @return `defaults` with the given values.
+parse_named_args <- function(args, defaults, choices = list()) {
+  usage <- paste(sprintf("%s=%s", names(defaults), vapply(defaults, format, "")), collapse = " ")
+  for (arg in args) {
+    key <- sub("=.*", "", arg)
+    if (!grepl("=", arg) || !key %in% names(defaults)) {
+      stop(sprintf("Unknown argument '%s'. Arguments (defaults shown): %s", arg, usage), call. = FALSE)
+    }
+    raw <- sub("^[^=]*=", "", arg)
+    value <- switch(typeof(defaults[[key]]),
+      integer = suppressWarnings(as.integer(raw)),
+      logical = as.logical(toupper(raw)),
+      tolower(raw)
+    )
+    allowed <- choices[[key]]
+    if (is.na(value) || (!is.null(allowed) && !value %in% allowed)) {
+      stop(sprintf(
+        "Invalid value in '%s'%s.", arg,
+        if (is.null(allowed)) "" else sprintf(" (one of: %s)", paste(allowed, collapse = ", "))
+      ), call. = FALSE)
+    }
+    defaults[[key]] <- value
+  }
+  defaults
+}

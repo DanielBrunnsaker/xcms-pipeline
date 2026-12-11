@@ -68,29 +68,17 @@ test_that("build_ipo2_search_space translates bounds into optimVars/lower/upper"
   )
 })
 
-test_that("build_obiwarp_param uses the configured settings, else xcms defaults", {
-  skip_if_not_installed("xcms")
-  param <- build_obiwarp_param(list(obiwarp = list(binSize = 0.8, gapExtend = 2.4)))
-  expect_s4_class(param, "ObiwarpParam")
-  expect_equal(param@binSize, 0.8)
-  expect_equal(param@gapExtend, 2.4)
-  expect_equal(param@response, xcms::ObiwarpParam()@response)
-  expect_equal(build_obiwarp_param(NULL)@binSize, xcms::ObiwarpParam()@binSize)
-  expect_equal(build_obiwarp_param(list(density = list(bw = 2, binSize = 0.01)))@binSize, xcms::ObiwarpParam()@binSize)
-})
-
-test_that("every configured alignment entry has the expected fields", {
+test_that("every configured density fallback has bw and binSize", {
   entries <- list()
   collect <- function(x) {
     if (!is.list(x)) return()
     if ("starting_values" %in% names(x)) entries[[length(entries) + 1]] <<- x else lapply(x, collect)
   }
   collect(INSTRUMENT_PARAMS)
-  for (entry in Filter(function(e) !is.null(e$alignment), entries)) {
-    expect_true(all(names(entry$alignment) %in% c("obiwarp", "density")))
-    expect_true(all(names(entry$alignment$obiwarp) %in% c("binSize", "response", "gapInit", "gapExtend")))
-    if (!is.null(entry$alignment$density)) {
-      expect_setequal(names(entry$alignment$density), c("bw", "binSize"))
-    }
+  expect_gt(length(entries), 0)
+  for (entry in entries) {
+    expect_true(all(names(entry) %in% c("starting_values", "bounds", "density")))
+    if (!is.null(entry$density)) expect_setequal(names(entry$density), c("bw", "binSize"))
   }
 })
+

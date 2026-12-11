@@ -21,13 +21,6 @@ test_that("spread_indices includes first and last and caps at n", {
   expect_equal(spread_indices(1, 3), 1)
 })
 
-test_that("center_sample_index returns an integer (ObiwarpParam's slot type)", {
-  types <- c("Sample", "sQC", "Sample", "sQC", "Sample")
-  expect_type(suppressMessages(center_sample_index(types, 1:5)), "integer")
-  expect_type(suppressMessages(center_sample_index(types, 1:5, mode = "middle")), "integer")
-  expect_type(suppressMessages(center_sample_index(rep("Sample", 5), 1:5)), "integer")
-})
-
 test_that("build_sample_qc works with only the injection check (stop mode)", {
   qc <- build_sample_qc(injection_fixture())
   expect_equal(nrow(qc), 5)
@@ -85,4 +78,26 @@ test_that("build_sample_qc carries the median peak width when given", {
 test_that("median_peak_widths is per file, NA for a file without peaks", {
   cp <- cbind(rtmin = c(10, 20, 30, 40), rtmax = c(14, 26, 33, 50), sample = c(1, 1, 3, 3))
   expect_equal(median_peak_widths(cp, 3), c(5, NA, 6.5))
+})
+
+test_that("build_sample_qc notes a non-blank file peakGroups adjusted from its neighbours", {
+  injection <- injection_fixture()
+  log <- data.frame(
+    filepath = injection$filepath, status = c("aligned", "adjusted", "aligned", "aligned", "aligned"),
+    reason = NA_character_, max_shift_s = 1, shift_flagged = FALSE, stringsAsFactors = FALSE
+  )
+  qc <- build_sample_qc(injection, log)
+  expect_match(qc$notes[2], "few alignment compounds")
+  expect_equal(qc$alignment_status[2], "adjusted")
+})
+
+test_that("build_sample_qc doesn't call a failed injection's adjustment 'few alignment compounds'", {
+  injection <- injection_fixture() # file 3 failed
+  log <- data.frame(
+    filepath = injection$filepath, status = c("aligned", "aligned", "adjusted", "aligned", "aligned"),
+    reason = NA_character_, max_shift_s = 1, shift_flagged = FALSE, stringsAsFactors = FALSE
+  )
+  qc <- build_sample_qc(injection, log)
+  expect_match(qc$notes[3], "failed injection")
+  expect_false(grepl("few alignment compounds", qc$notes[3]))
 })

@@ -3,7 +3,7 @@
 #   ./run.sh <data-folder> <script> [args...]
 # e.g.
 #   ./run.sh /path/to/RP_POS generate_sample_sheet.R
-#   ./run.sh /path/to/RP_POS run_peak_picking.R batch 8
+#   ./run.sh /path/to/RP_POS run_peak_picking.R alignment=obiwarp
 #
 # The folder is mounted as /data and passed as the script's first argument.
 # metadata/ and output/ end up owned by you, not root. Uses `sudo docker` if you're not
